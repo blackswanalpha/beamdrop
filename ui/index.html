@@ -127,19 +127,26 @@
     <template id="tpl-live">
       <article class="live">
         <header>
-          <h2 data-f="title"></h2>
-          <button class="btn" data-f="cancel" data-action="cancel-transfer" type="button">Cancel</button>
+          <div>
+            <h2 data-f="title"></h2>
+            <p class="live-total" data-f="total"><b data-f="readout"></b> <span data-f="left"></span></p>
+          </div>
+          <button class="btn big" data-f="cancel" data-action="cancel-transfer" type="button">Cancel</button>
         </header>
-        <p class="readout" data-f="readout"></p>
-        <div class="bar" data-f="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i data-f="fill"></i></div>
-        <p class="current" data-f="current"></p>
-        <dl class="facts">
-          <div><dt>Files</dt><dd data-f="files"></dd></div>
-          <div><dt>Data</dt><dd data-f="data"></dd></div>
-          <div><dt>Speed</dt><dd data-f="speed"></dd></div>
-          <div><dt>Time left</dt><dd data-f="left"></dd></div>
-        </dl>
-        <p class="skipping" data-f="skipping"></p>
+        <div class="bar" data-f="bar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><i data-f="fill"></i></div>
+        <div class="live-body" data-f="body">
+          <p class="current" data-f="current">
+            <span data-f="kind"></span>
+            <span class="name"><span data-f="nameStart"></span><span data-f="nameEnd"></span></span>
+            <span class="in" data-f="folder"></span>
+          </p>
+          <dl class="facts">
+            <div><dt>Files</dt><dd data-f="files"></dd></div>
+            <div><dt>Data</dt><dd data-f="data"></dd></div>
+            <div data-f="speedBox"><dt>Speed</dt><dd data-f="speed"></dd></div>
+          </dl>
+        </div>
+        <details class="skipping" data-f="skipping"><summary data-f="summary"></summary><ul data-f="skipped"></ul></details>
       </article>
     </template>
 
