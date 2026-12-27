@@ -248,18 +248,29 @@
     return node;
   }
 
-  /** One file: type, name shortened in the middle so its ending stays readable, size. */
-  function offerFile(name, size) {
-    const li = element("li");
+  /** The type badge for a file, and its name split so that only the start is shortened. */
+  function fileLabel(name) {
     const dot = name.lastIndexOf(".");
     const ext = dot > 0 && name.length - dot <= 6 ? name.slice(dot + 1) : "";
     const kind = KINDS[ext.toLowerCase()];
-    li.append(element("span", kind ? `kind ${kind}` : "kind", ext ? ext.toUpperCase() : "File"));
-    const label = element("span", "name");
-    label.title = name;
     const chars = Array.from(name);
     const tail = chars.length > 24 ? 14 : 0;
-    label.append(element("span", "", chars.slice(0, chars.length - tail).join("")), element("span", "", tail ? chars.slice(-tail).join("") : ""));
+    return {
+      className: kind ? `kind ${kind}` : "kind",
+      type: ext ? ext.toUpperCase() : "File",
+      start: chars.slice(0, chars.length - tail).join(""),
+      end: tail ? chars.slice(-tail).join("") : "",
+    };
+  }
+
+  /** One file: type, name shortened in the middle so its ending stays readable, size. */
+  function offerFile(name, size) {
+    const li = element("li");
+    const parts = fileLabel(name);
+    li.append(element("span", parts.className, parts.type));
+    const label = element("span", "name");
+    label.title = name;
+    label.append(element("span", "", parts.start), element("span", "", parts.end));
     li.append(label, element("span", "size", bytes(size)));
     return li;
   }
@@ -319,9 +330,12 @@
 
     let readout = `${percent(t)}%`;
     if (t.status === "preparing") readout = sending ? "Reading the selected files" : "Preparing the folder";
-    if (t.status === "waiting") readout = `Waiting for ${t.peerName} to accept`;
+    if (t.status === "waiting") readout = "Waiting for them to accept";
     setText(p.readout, readout);
-    setClass(p.readout, running ? "readout" : "readout words");
+    setClass(p.total, running ? "live-total" : "live-total words");
+    const speed = running ? t.speedBps : 0;
+    const remaining = t.totalBytes - t.bytesTransferred;
+    setText(p.left, speed > 0 && remaining > 0 ? `${timeLeft(remaining / speed)} left` : "");
 
     setClass(p.bar, running ? "bar" : "bar waiting");
     if (running) {
@@ -333,13 +347,37 @@
       p.fill.style.transform = "";
     }
 
-    setText(p.current, running ? fileName(t.currentFile) : "");
-    setText(p.files, running ? `${number(t.filesDone)} of ${number(t.filesCount)}` : t.filesCount ? number(t.filesCount) : "–");
-    setText(p.data, running ? `${bytes(t.bytesTransferred)} of ${bytes(t.totalBytes)}` : t.filesCount ? bytes(t.totalBytes) : "–");
-    const speed = running ? t.speedBps : 0;
-    setText(p.speed, speed > 0 ? `${bytes(speed)}/s` : "–");
-    setText(p.left, speed > 0 && t.totalBytes > t.bytesTransferred ? timeLeft((t.totalBytes - t.bytesTransferred) / speed) : "–");
-    setText(p.skipping, t.skippedCount ? `${files(t.skippedCount)} couldn't be read and will be left out.` : "");
+    p.body.hidden = !t.filesCount; // still counting
+    p.current.hidden = !running;
+    if (running) {
+      const path = t.currentFile || "";
+      const name = fileName(path);
+      const label = fileLabel(name);
+      p.kind.hidden = !name;
+      setClass(p.kind, label.className);
+      setText(p.kind, label.type);
+      setText(p.nameStart, name ? label.start : "Starting");
+      setText(p.nameEnd, label.end);
+      setText(p.folder, path.slice(0, Math.max(0, path.length - name.length - 1)).replaceAll("/", " / "));
+    }
+    setText(p.files, running ? `${number(t.filesDone)} of ${number(t.filesCount)}` : number(t.filesCount));
+    setText(p.data, running ? `${bytes(t.bytesTransferred)} of ${bytes(t.totalBytes)}` : bytes(t.totalBytes));
+    p.speedBox.hidden = !running;
+    setText(p.speed, speed > 0 ? `${bytes(speed)}/s` : "Measuring");
+
+    p.skipping.hidden = !t.skippedCount;
+    if (t.skippedCount) {
+      setText(p.summary, `${files(t.skippedCount)} couldn't be read and will be left out`);
+      fillSkipped(p.skipped, t);
+    }
+  }
+
+  function fillSkipped(list, t) {
+    fillList(list, String(t.skippedCount), () => {
+      const rows = t.skipped.map((file) => [`${file.path}: ${file.reason}`]);
+      if (t.skippedCount > t.skipped.length) rows.push([`and ${number(t.skippedCount - t.skipped.length)} more`]);
+      return rows;
+    });
   }
 
   function patchRow(node, p, t) {
@@ -364,11 +402,7 @@
     p.details.hidden = !t.skippedCount;
     if (t.skippedCount) {
       setText(p.summary, `${files(t.skippedCount)} left out`);
-      fillList(p.skipped, String(t.skippedCount), () => {
-        const rows = t.skipped.map((file) => [`${file.path}: ${file.reason}`]);
-        if (t.skippedCount > t.skipped.length) rows.push([`and ${number(t.skippedCount - t.skipped.length)} more`]);
-        return rows;
-      });
+      fillSkipped(p.skipped, t);
     }
     p.open.hidden = sending || !t.savePath || t.status === "cancelled";
     p.retry.hidden = !t.canRetry;
