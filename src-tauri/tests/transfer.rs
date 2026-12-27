@@ -32,6 +32,7 @@ fn options(name: &str, download_dir: &Path) -> EngineOptions {
         settings: Settings {
             device_name: name.to_string(),
             download_dir: download_dir.to_path_buf(),
+            ..Default::default()
         },
         settings_path: None,
         tcp_port: 0,

@@ -1,5 +1,5 @@
-//! Small operating-system helpers: free disk space, local time, and keeping the
-//! laptop awake while a long transfer is running.
+//! Small operating-system helpers: free disk space, local time, which window is
+//! in front, and keeping the laptop awake while a long transfer is running.
 
 use std::path::Path;
 
@@ -31,6 +31,14 @@ mod sys {
         ) -> i32;
         pub fn GetLocalTime(out: *mut SystemTime);
         pub fn SetThreadExecutionState(flags: u32) -> u32;
+    }
+
+    pub const GA_ROOTOWNER: u32 = 3;
+
+    #[link(name = "user32")]
+    extern "system" {
+        pub fn GetForegroundWindow() -> *mut std::ffi::c_void;
+        pub fn GetAncestor(window: *mut std::ffi::c_void, flags: u32) -> *mut std::ffi::c_void;
     }
 }
 
@@ -74,6 +82,14 @@ pub fn local_stamp() -> Option<String> {
 #[cfg(not(windows))]
 pub fn local_stamp() -> Option<String> {
     None
+}
+
+/// Whether `window`, or a dialog that belongs to it, is the one in front.
+#[cfg(windows)]
+pub fn is_foreground(window: *mut std::ffi::c_void) -> bool {
+    // SAFETY: both calls accept any handle, including null and closed windows.
+    let front = unsafe { sys::GetAncestor(sys::GetForegroundWindow(), sys::GA_ROOTOWNER) };
+    !front.is_null() && front == window
 }
 
 /// Stops the laptop from going to sleep while the value is alive. The display

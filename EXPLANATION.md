@@ -4,7 +4,7 @@ This explains the design behind BeamDrop: what happens between pressing **Send f
 
 ## The idea
 
-Two laptops on the same Wi-Fi can already reach each other. Sending documents through email, a cloud drive or a USB stick takes a detour around that. BeamDrop opens one encrypted connection straight from the sending laptop to the receiving one and streams the files over it. There is no server, so there is no account, no upload limit and no copy left with anyone else.
+Two laptops on the same Wi-Fi can already reach each other. Sending documents through email, a cloud drive or a USB stick takes a detour around that. BeamDrop opens one encrypted connection straight from the sending laptop to the receiving one and streams the files over it. No server is involved, so there is no account, no upload limit and no copy left with anyone else.
 
 ## The parts
 
@@ -16,6 +16,8 @@ Two laptops on the same Wi-Fi can already reach each other. Sending documents th
 | Protocol | `src-tauri/src/protocol.rs` | Message types, limits, and validation of everything received. |
 | Secure channel | `src-tauri/src/crypto.rs` | Encryption over TCP. |
 | Discovery | `src-tauri/src/discovery.rs` | Finds other laptops over UDP. |
+| Notifications | `src-tauri/src/notify.rs` | Tells you about incoming files while the window is in the background. |
+| Updates | `src-tauri/src/updater.rs` | Finds, verifies and installs new versions. |
 | Platform | `src-tauri/src/platform.rs` | Free disk space, local time, keeping Windows awake. |
 
 ## One transfer, step by step
@@ -74,6 +76,14 @@ During a transfer the state changes many times a second. An earlier version rebu
 2. **One drawing per frame.** Updates that arrive faster than the screen refreshes are merged.
 3. **Elements are updated in place.** Each laptop, offer and transfer keeps the same element from start to finish, so buttons stay clickable and animations continue.
 4. **Accepting is a single step.** The offer becomes a transfer under one lock, so no snapshot shows both or neither.
+
+## Updating itself
+
+The app reads a small file, `latest.json`, from the newest GitHub release. If that names a newer version, the window offers it. After you agree, BeamDrop downloads the installer, checks its signature, starts it and closes. The installer opens the new version.
+
+- **The signature decides, not the download location.** The installer must be signed with the private key that belongs to the public key inside the app. The version number is part of the signature, so an old release can't be passed off as a new one.
+- **It waits for transfers.** BeamDrop won't start an update while files are moving or an offer is waiting. It checks before the download and again right before the installer starts.
+- **Being offline is normal.** An automatic check that fails says nothing. One you started yourself tells you why.
 
 ## Security
 

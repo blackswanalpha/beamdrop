@@ -19,6 +19,8 @@
   const PLATFORM = { windows: "Windows", macos: "macOS", linux: "Linux" };
 
   let shown = null;
+  let update = { revision: -1, status: "idle" };
+  let postponed = null; // version the user chose to install later
   let renderQueued = false;
   const statuses = new Map(); // transfer id -> last status, for notifications
   const busyPeers = new Set();
@@ -164,6 +166,7 @@
     setText($("local-name"), local.name);
     setText($("local-address"), local.directAddress);
     showBanner(state.warning);
+    renderUpdate(offers.length + live.length > 0);
 
     sync($("peers"), peers, "tpl-peer", patchPeer);
     $("searching").hidden = peers.length > 0;
@@ -179,6 +182,29 @@
   function showBanner(message) {
     setText($("banner").querySelector("span"), message || "");
     $("banner").hidden = !message;
+  }
+
+  function acceptUpdate(view) {
+    if (!view || view.revision < update.revision) return;
+    update = view;
+    queueRender();
+  }
+
+  /** The bar that offers a new version. Installing restarts the app, so it waits for transfers. */
+  function renderUpdate(busy) {
+    const { status, version, percent: done, error } = update;
+    const working = status === "downloading" || status === "installing";
+    $("update").hidden = !working && (status !== "available" || version === postponed);
+    let title = `BeamDrop ${version} is available.`;
+    let text = busy ? "You can install it when nothing is being sent or received." : `You have ${shown.local.version}.`;
+    if (error) text = error;
+    if (status === "downloading") { title = `Downloading BeamDrop ${version}`; text = `${done || 0}%`; }
+    if (status === "installing") { title = `Installing BeamDrop ${version}.`; text = "BeamDrop will close and open again."; }
+    setText($("update-title"), title);
+    setText($("update-text"), text);
+    $("update-later-btn").hidden = working;
+    $("update-install-btn").hidden = working;
+    $("update-install-btn").disabled = busy;
   }
 
   function renderIdle(peers, visible, compact) {
@@ -356,6 +382,17 @@
     setText($("info-others"), others.map((ip) => `${ip}:${local.tcpPort}`).join(", "));
     setText($("info-ports"), `TCP ${local.tcpPort}, ${local.discoveryPort ? `UDP ${local.discoveryPort}` : "discovery off"}`);
     setText($("info-version"), local.version);
+    const texts = {
+      idle: `BeamDrop ${local.version}`,
+      checking: "Checking for a new version",
+      upToDate: `BeamDrop ${local.version} is the latest version`,
+      available: `BeamDrop ${update.version} is available`,
+      downloading: `Downloading BeamDrop ${update.version}`,
+      installing: `Installing BeamDrop ${update.version}`,
+    };
+    setText($("settings-update"), update.error || texts[update.status]);
+    $("check-update-btn").disabled = ["checking", "downloading", "installing"].includes(update.status);
+    $("settings-auto-update").checked = local.checkUpdates;
   }
 
   // ---------- messages ----------
@@ -486,6 +523,24 @@
     }
   }
 
+  async function checkUpdate() {
+    postponed = null;
+    try {
+      await invoke("check_update");
+    } catch (error) {
+      toast(errorText(error), "error");
+    }
+  }
+
+  async function installUpdate() {
+    try {
+      await invoke("install_update");
+    } catch (error) {
+      // The update bar already shows a failed download or installation.
+      if (update.error !== errorText(error)) toast(errorText(error), "error");
+    }
+  }
+
   // ---------- drag and drop ----------
   function dropTarget(position) {
     const peers = shown ? shown.peers : [];
@@ -562,6 +617,13 @@
     $("save-name-btn").addEventListener("click", saveName);
     $("settings-name").addEventListener("keydown", (event) => { if (event.key === "Enter") saveName(); });
     $("change-folder-btn").addEventListener("click", changeFolder);
+    $("check-update-btn").addEventListener("click", checkUpdate);
+    $("update-install-btn").addEventListener("click", installUpdate);
+    $("update-later-btn").addEventListener("click", () => { postponed = update.version; queueRender(); });
+    $("settings-auto-update").addEventListener("change", async (event) => {
+      await attempt("set_check_updates", { enabled: event.target.checked });
+      queueRender();
+    });
     $("clear-finished-btn").addEventListener("click", () => attempt("clear_finished"));
   }
 
@@ -574,6 +636,8 @@
     // Listen first, then ask for the current state: whichever arrives last wins
     // by revision, so nothing that happens in between is lost.
     await tauri.event.listen("beamdrop-state", (event) => accept(event.payload));
+    await tauri.event.listen("beamdrop-update", (event) => acceptUpdate(event.payload));
+    invoke("get_update").then(acceptUpdate, () => {});
     for (let tries = 0; ; tries += 1) {
       try {
         await call("get_snapshot");

@@ -68,6 +68,7 @@ pub struct LocalInfo {
     pub addresses: Vec<String>,
     pub direct_address: String,
     pub download_dir: String,
+    pub check_updates: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -175,6 +176,7 @@ pub(crate) struct LocalState {
     addresses: Vec<String>,
     direct_address: String,
     download_dir: PathBuf,
+    check_updates: bool,
     key: Arc<StaticKey>,
     warning: Option<String>,
 }
@@ -424,6 +426,7 @@ impl Inner {
             addresses: local.addresses.clone(),
             direct_address: local.direct_address.clone(),
             download_dir: local.download_dir.to_string_lossy().to_string(),
+            check_updates: local.check_updates,
         };
         let warning = local.warning.clone();
         drop(local);
@@ -719,6 +722,7 @@ impl Engine {
                 addresses,
                 direct_address,
                 download_dir: options.settings.download_dir.clone(),
+                check_updates: options.settings.check_updates,
                 key,
                 warning,
             }),
@@ -801,14 +805,12 @@ impl Engine {
 
     pub fn update_name(&self, raw_name: &str) -> Result<Snapshot, String> {
         let name = normalize_device_name(raw_name)?;
-        let (current_name, download_dir) = {
-            let local = self.inner.local_read();
-            (local.name.clone(), local.download_dir.clone())
-        };
-        if current_name == name {
+        let mut settings = self.settings();
+        if settings.device_name == name {
             return Ok(self.inner.build_snapshot());
         }
-        self.save_settings(&name, &download_dir)?;
+        settings.device_name = name.clone();
+        self.save_settings(&settings)?;
         {
             let mut local = self.inner.local_write();
             local.name = name;
@@ -832,14 +834,12 @@ impl Engine {
                 path.display()
             )
         })?;
-        let (name, current_dir) = {
-            let local = self.inner.local_read();
-            (local.name.clone(), local.download_dir.clone())
-        };
-        if current_dir == path {
+        let mut settings = self.settings();
+        if settings.download_dir == path {
             return Ok(self.inner.build_snapshot());
         }
-        self.save_settings(&name, &path)?;
+        settings.download_dir = path.clone();
+        self.save_settings(&settings)?;
         {
             let mut local = self.inner.local_write();
             local.download_dir = path;
@@ -848,12 +848,32 @@ impl Engine {
         Ok(self.inner.build_snapshot())
     }
 
-    fn save_settings(&self, name: &str, download_dir: &std::path::Path) -> Result<(), String> {
+    pub fn check_updates(&self) -> bool {
+        self.inner.local_read().check_updates
+    }
+
+    pub fn set_check_updates(&self, enabled: bool) -> Result<Snapshot, String> {
+        let mut settings = self.settings();
+        if settings.check_updates != enabled {
+            settings.check_updates = enabled;
+            self.save_settings(&settings)?;
+            self.inner.local_write().check_updates = enabled;
+            self.inner.publish();
+        }
+        Ok(self.inner.build_snapshot())
+    }
+
+    fn settings(&self) -> Settings {
+        let local = self.inner.local_read();
+        Settings {
+            device_name: local.name.clone(),
+            download_dir: local.download_dir.clone(),
+            check_updates: local.check_updates,
+        }
+    }
+
+    fn save_settings(&self, settings: &Settings) -> Result<(), String> {
         if let Some(path) = &self.inner.settings_path {
-            let settings = Settings {
-                device_name: name.to_string(),
-                download_dir: download_dir.to_path_buf(),
-            };
             settings.save(path)?;
         }
         Ok(())
@@ -994,6 +1014,13 @@ impl Engine {
             .transfers()
             .values()
             .any(|record| record.status.is_active())
+    }
+
+    /// Whether restarting now would interrupt someone: a transfer is running, or
+    /// another laptop is waiting for an answer.
+    pub fn is_busy(&self) -> bool {
+        // Offers first: an accepted one becomes a transfer, never the reverse.
+        !self.inner.offers().is_empty() || self.has_active_transfers()
     }
 
     fn start_send(&self, peer: PeerRecord, paths: Vec<PathBuf>) -> Snapshot {

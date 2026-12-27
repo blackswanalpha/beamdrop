@@ -1,4 +1,4 @@
-//! Persistent user settings (laptop name and download folder).
+//! Persistent user settings (laptop name, download folder, update checks).
 
 use crate::protocol::normalize_device_name;
 use directories::{BaseDirs, UserDirs};
@@ -13,6 +13,8 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Settings {
     pub device_name: String,
     pub download_dir: PathBuf,
+    /// Look for new versions on GitHub in the background.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -20,6 +22,7 @@ impl Default for Settings {
         Self {
             device_name: default_device_name(),
             download_dir: default_download_dir(),
+            check_updates: true,
         }
     }
 }
@@ -99,12 +102,21 @@ mod tests {
     }
 
     #[test]
+    fn settings_from_before_updates_existed_keep_their_values() {
+        let old = r#"{"device_name":"Studio Laptop","download_dir":"C:/in"}"#;
+        let settings: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(settings.device_name, "Studio Laptop");
+        assert!(settings.check_updates);
+    }
+
+    #[test]
     fn settings_round_trip() {
         let dir = std::env::temp_dir().join(format!("beamdrop-config-test-{}", uuid::Uuid::new_v4()));
         let path = dir.join("nested").join("settings.json");
         let original = Settings {
             device_name: "Studio Laptop".into(),
             download_dir: dir.join("incoming"),
+            check_updates: false,
         };
         original.save(&path).unwrap();
         let loaded = Settings::load(&path);
