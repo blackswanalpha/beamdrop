@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="light dark" />
+    <meta name="color-scheme" content="light" />
     <title>BeamDrop</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
@@ -48,7 +48,7 @@
           <label for="manual-address">Not listed? Enter its direct address</label>
           <div class="field-row">
             <input id="manual-address" type="text" spellcheck="false" placeholder="192.168.1.42:47421" maxlength="64" />
-            <button type="submit" class="btn on-dark" id="manual-submit">Add</button>
+            <button type="submit" class="btn on-rail" id="manual-submit">Add</button>
           </div>
           <p class="field-error" id="manual-error" role="alert" hidden></p>
         </form>
@@ -93,7 +93,7 @@
         <span class="peer-meta" data-f="meta"></span>
         <div class="peer-actions">
           <button class="btn primary" data-f="files" data-action="send-files" type="button"><svg class="icon"><use href="#i-file"></use></svg>Send files</button>
-          <button class="btn on-dark" data-f="folder" data-action="send-folder" type="button"><svg class="icon"><use href="#i-folder"></use></svg>Folder</button>
+          <button class="btn on-rail" data-f="folder" data-action="send-folder" type="button"><svg class="icon"><use href="#i-folder"></use></svg>Folder</button>
         </div>
       </li>
     </template>

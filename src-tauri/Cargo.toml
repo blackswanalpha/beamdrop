@@ -1,6 +1,7 @@
 [package]
 name = "beamdrop"
-version = "1.1.0"
+version = "1.1.1"
+license = "MIT"
 description = "Encrypted, peer-to-peer file transfer over your local Wi-Fi."
 authors = ["BeamDrop"]
 edition = "2021"

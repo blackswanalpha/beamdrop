@@ -23,7 +23,7 @@ Open BeamDrop on both laptops, pick the other one from the list and send. It is 
 
 ## Install BeamDrop on another laptop
 
-1. Download `BeamDrop_1.1.0_x64-setup.exe` from the [latest release](https://github.com/blackswanalpha/beamdrop/releases/latest) on the other Windows laptop.
+1. Download `BeamDrop_<version>_x64-setup.exe` from the [latest release](https://github.com/blackswanalpha/beamdrop/releases/latest) on the other Windows laptop.
 2. Double-click it. The installer is per-user and does not need administrator rights.
 3. Windows SmartScreen may warn that the installer is from an unknown publisher because it is not code-signed. Choose **More info → Run anyway**.
 4. Start **BeamDrop** from the Start menu (or the desktop shortcut the installer offers).
@@ -131,7 +131,7 @@ npm run build    # build the release app and the NSIS installer
 Build output:
 
 - `src-tauri\target\release\beamdrop.exe` — the app itself. It needs `WebView2Loader.dll` beside it, so share the installer rather than this file.
-- `src-tauri\target\release\bundle\nsis\BeamDrop_1.1.0_x64-setup.exe` — the installer to copy to other laptops.
+- `src-tauri\target\release\bundle\nsis\BeamDrop_<version>_x64-setup.exe` — the installer to copy to other laptops.
 
 Run the Rust test suite (protocol, crypto, manifest scanning and real two-engine transfers over loopback):
 
@@ -168,9 +168,14 @@ BeamDrop/
 │  ├─ tauri.conf.json           Window, CSP and NSIS bundle configuration
 │  └─ Cargo.toml
 ├─ docs/screenshot.jpg          Picture used in this README
+├─ LICENSE                      MIT license
 ├─ EXPLANATION.md               How BeamDrop works and why
 ├─ app-icon.svg                 Source icon
 └─ package.json                 Tauri CLI scripts
 ```
 
 [EXPLANATION.md](EXPLANATION.md) describes the design: discovery, the transfer steps, failure handling and security.
+
+## License
+
+[MIT](LICENSE)
