@@ -54,7 +54,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYzMjkwM0NBMTREQTEwNEIKUldSTEVOb1V5Z01wWTJPRmJTWDgrbVA4NHlXby93NGZER0s4THdsQXNtaVlkN0ZPUEVZR0xhQksK",
       "endpoints": ["https://github.com/blackswanalpha/beamdrop/releases/latest/download/latest.json"],
       "requireSignedVersion": true,
       "windows": { "installMode": "passive" }
