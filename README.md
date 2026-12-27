@@ -23,7 +23,7 @@ Open BeamDrop on both laptops, pick the other one from the list and send. It is 
 
 ## Install BeamDrop on another laptop
 
-1. Copy `BeamDrop_1.1.0_x64-setup.exe` (from `src-tauri\target\release\bundle\nsis\` after building) to the other Windows laptop.
+1. Download `BeamDrop_1.1.0_x64-setup.exe` from the [latest release](https://github.com/blackswanalpha/beamdrop/releases/latest) on the other Windows laptop.
 2. Double-click it. The installer is per-user and does not need administrator rights.
 3. Windows SmartScreen may warn that the installer is from an unknown publisher because it is not code-signed. Choose **More info → Run anyway**.
 4. Start **BeamDrop** from the Start menu (or the desktop shortcut the installer offers).
