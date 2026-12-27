@@ -6,3 +6,6 @@ src-tauri/gen/
 Thumbs.db
 # Installers belong in releases, not in the source
 *.exe
+# Update signing keys
+*.key
+*.key.pub

@@ -17,6 +17,8 @@ Open BeamDrop on both laptops, pick the other one from the list and send. It is 
 - **Accept or decline** on the receiving laptop before anything is written to disk.
 - **Built for bulk**: up to 200,000 files per transfer. A file that is locked or disappears is left out and listed, and the rest still arrive.
 - **Cancel at any time** from either side; the receiver deletes everything from that transfer.
+- **Notifications**: when BeamDrop is in the background, Windows tells you that someone wants to send files, and when they have arrived.
+- **Updates itself**: new versions are offered inside the app. They are signed, and nothing is installed until you agree.
 - **Works when discovery doesn't**: copy the direct address (`IP:port`) from one laptop into the other.
 
 ---
@@ -57,6 +59,22 @@ If a folder with that name already exists, `-2`, `-3`, ... is appended. Files ke
 - Check that the firewall allows BeamDrop on the type of network you are using (see step 5 above).
 - Use the **direct address** shown under the laptop's name, such as `192.168.1.42:47421`. Copy it from the **receiving** laptop and enter it at the bottom left of the sending laptop. The port is always 47421 unless another program already uses it.
 
+### Notifications
+
+Windows shows a notification when BeamDrop is not the window in front and
+
+- another laptop wants to send you files. Click it to open BeamDrop, then accept or decline.
+- files have arrived. **Open folder** opens them.
+- receiving files failed.
+
+To turn them off, use **Windows Settings → System → Notifications → BeamDrop**.
+
+### Updating
+
+BeamDrop looks for a new version shortly after it starts and every 6 hours. When there is one, a bar at the top offers **Update and restart**. It waits while files are being sent or received. You can check yourself, or turn the automatic check off, in **Settings → Updates**.
+
+Versions before 1.2.0 don't have this feature. Install 1.2.0 or newer once by hand.
+
 ### Cancelling
 
 - Cancel on either side while an offer is waiting or a transfer is running.
@@ -69,6 +87,8 @@ If a folder with that name already exists, `-2`, `-3`, ... is appended. Files ke
 ## Privacy and security
 
 - Files travel **directly over your local network** between the two laptops. Nothing is uploaded anywhere.
+- The only thing BeamDrop uses the internet for is updates: it asks GitHub for the latest version number, and downloads that version if you agree. GitHub sees your IP address, as with any download. You can turn the check off in Settings.
+- An update is installed only if it was signed with BeamDrop's private key, and only if it is newer than the installed version.
 - Each TCP connection starts with a **Noise XX handshake** (`Noise_XX_25519_ChaChaPoly_BLAKE2s`):
   - X25519 key agreement, ChaCha20-Poly1305 authenticated encryption, BLAKE2s hashing.
   - Both sides authenticate with an ephemeral per-launch static key.
@@ -133,6 +153,15 @@ Build output:
 - `src-tauri\target\release\beamdrop.exe` — the app itself. It needs `WebView2Loader.dll` beside it, so share the installer rather than this file.
 - `src-tauri\target\release\bundle\nsis\BeamDrop_<version>_x64-setup.exe` — the installer to copy to other laptops.
 
+### Publish an update
+
+Installed copies read `latest.json` from the newest GitHub release and check the installer against the public key in `tauri.conf.json`.
+
+1. Once: `npm run release:key` creates the signing key in `%USERPROFILE%\.tauri\beamdrop.key` and puts the public key in `tauri.conf.json`. Commit that file. Back up the private key and its password: without them, installed copies can't be updated any more.
+2. Set the new version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
+3. `npm run release` builds and signs the installer and writes `latest.json` next to it.
+4. Attach both files to a GitHub release tagged `v<version>` and mark it as the latest release.
+
 Run the Rust test suite (protocol, crypto, manifest scanning and real two-engine transfers over loopback):
 
 ```powershell
@@ -152,11 +181,13 @@ BeamDrop/
 │  ├─ src/
 │  │  ├─ main.rs                Windows entry point
 │  │  ├─ lib.rs                 Tauri commands and app setup
-│  │  ├─ config.rs              Persistent settings (name, download folder)
+│  │  ├─ config.rs              Persistent settings (name, download folder, update checks)
 │  │  ├─ protocol.rs            Wire types, limits and path/manifest validation
 │  │  ├─ crypto.rs              Noise XX secure channel over TCP
 │  │  ├─ discovery.rs           UDP LAN announcement encoding/validation
 │  │  ├─ platform.rs            Free disk space, local time, keep-awake
+│  │  ├─ notify.rs              Notifications for incoming files
+│  │  ├─ updater.rs             Finding and installing new versions
 │  │  └─ engine/
 │  │     ├─ mod.rs              Engine state, snapshot, commands, discovery loops
 │  │     ├─ wire.rs             Encrypted frame helpers and friendly errors
@@ -167,6 +198,7 @@ BeamDrop/
 │  ├─ capabilities/default.json Tauri permissions
 │  ├─ tauri.conf.json           Window, CSP and NSIS bundle configuration
 │  └─ Cargo.toml
+├─ scripts/release.mjs          Signing key, signed installer and latest.json
 ├─ docs/screenshot.jpg          Picture used in this README
 ├─ LICENSE                      MIT license
 ├─ EXPLANATION.md               How BeamDrop works and why

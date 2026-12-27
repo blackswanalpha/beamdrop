@@ -57,6 +57,12 @@
       <main class="stage">
         <div id="banner" class="banner" role="alert" hidden><svg class="icon"><use href="#i-alert"></use></svg><span></span></div>
 
+        <section id="update" class="update" aria-label="Update" hidden>
+          <p role="status"><b id="update-title"></b> <span id="update-text"></span></p>
+          <button class="btn quiet" id="update-later-btn" type="button">Later</button>
+          <button class="btn primary" id="update-install-btn" type="button">Update and restart</button>
+        </section>
+
         <section class="idle" id="idle">
           <svg class="scene" viewBox="0 0 640 230" role="img" aria-label="Documents moving from one laptop to another">
             <path class="ground" d="M0 196h640v34H0z"/>
@@ -177,6 +183,15 @@
             <button class="btn" id="change-folder-btn" type="button">Change folder</button>
           </div>
           <p class="hint">Every transfer gets its own folder here, so nothing is overwritten.</p>
+        </section>
+        <section>
+          <span class="as-label">Updates</span>
+          <div class="field-row">
+            <output class="path" id="settings-update"></output>
+            <button class="btn" id="check-update-btn" type="button">Check now</button>
+          </div>
+          <label class="check"><input id="settings-auto-update" type="checkbox" /> Check for new versions automatically</label>
+          <p class="hint">Asks GitHub for the latest version number. Your files and laptop name are never sent.</p>
         </section>
         <section>
           <span class="as-label">If a laptop doesn't appear</span>

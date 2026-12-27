@@ -5,13 +5,18 @@ pub mod config;
 pub mod crypto;
 pub mod discovery;
 pub mod engine;
+pub mod notify;
 pub mod platform;
 pub mod protocol;
+pub mod updater;
 
 use engine::{Engine, EngineOptions, Snapshot};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use tauri::{Emitter, Manager, State, UserAttentionType, WindowEvent};
+use notify::{Notice, Watcher};
+use std::path::Path;
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use updater::{UpdateView, Updates};
 
 struct AppState {
     engine: Engine,
@@ -95,10 +100,37 @@ async fn set_download_dir(state: State<'_, AppState>, path: String) -> Result<Sn
     state.engine.set_download_dir(&path)
 }
 
+#[tauri::command]
+async fn set_check_updates(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<Snapshot, String> {
+    state.engine.set_check_updates(enabled)
+}
+
+#[tauri::command]
+async fn get_update(updates: State<'_, Updates>) -> Result<UpdateView, String> {
+    Ok(updates.current())
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<(), String> {
+    updater::check(&app, true).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    updater::install(&app).await
+}
+
 /// Open a received transfer's folder in the system file manager.
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
-    let target = std::path::PathBuf::from(&path);
+    open_folder(Path::new(&path))
+}
+
+pub(crate) fn open_folder(target: &Path) -> Result<(), String> {
     if !target.exists() {
         return Err("That folder no longer exists.".to_string());
     }
@@ -106,19 +138,19 @@ fn open_path(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let mut command = {
         let mut cmd = std::process::Command::new("explorer.exe");
-        cmd.arg(&target);
+        cmd.arg(target);
         cmd
     };
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut cmd = std::process::Command::new("open");
-        cmd.arg(&target);
+        cmd.arg(target);
         cmd
     };
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut command = {
         let mut cmd = std::process::Command::new("xdg-open");
-        cmd.arg(&target);
+        cmd.arg(target);
         cmd
     };
 
@@ -128,19 +160,26 @@ fn open_path(path: String) -> Result<(), String> {
         .map_err(|error| format!("Couldn't open the folder: {error}"))
 }
 
+/// Bring the window back from behind other windows or the taskbar.
+pub(crate) fn focus_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         // Must be the first plugin. A second launch brings the open window to
         // the front: two copies would compete for the same network ports.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            focus_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(Updates::default())
         .on_window_event(|window, event| {
             let WindowEvent::CloseRequested { api, .. } = event else {
                 return;
@@ -170,7 +209,7 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
-            let pending_offers = AtomicUsize::new(0);
+            let watcher = Mutex::new(Watcher::default());
             let options = EngineOptions {
                 settings: config::load_settings(),
                 settings_path: config::settings_path(),
@@ -180,13 +219,19 @@ pub fn run() {
             let engine = tauri::async_runtime::block_on(Engine::start(
                 options,
                 Box::new(move |snapshot| {
-                    // Flash the taskbar button when someone new wants to send.
-                    let offers = snapshot.offers.len();
-                    if offers > pending_offers.swap(offers, Ordering::Relaxed) {
-                        if let Some(window) = handle.get_webview_window("main") {
-                            let _ = window
-                                .request_user_attention(Some(UserAttentionType::Informational));
+                    let notices = watcher
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .observe(&snapshot, std::time::Instant::now());
+                    for notice in notices {
+                        // Flash the taskbar button when someone new wants to send.
+                        if matches!(notice, Notice::Offer { .. }) {
+                            if let Some(window) = handle.get_webview_window("main") {
+                                let _ = window
+                                    .request_user_attention(Some(UserAttentionType::Informational));
+                            }
                         }
+                        notify::show(&handle, notice);
                     }
                     // The frontend listens for this event and re-renders.
                     let _ = handle.emit("beamdrop-state", snapshot);
@@ -194,6 +239,7 @@ pub fn run() {
             ))
             .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
             app.manage(AppState { engine });
+            updater::start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -208,6 +254,10 @@ pub fn run() {
             dismiss_transfer,
             update_name,
             set_download_dir,
+            set_check_updates,
+            get_update,
+            check_update,
+            install_update,
             open_path
         ])
         .run(tauri::generate_context!())
