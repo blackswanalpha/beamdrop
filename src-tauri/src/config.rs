@@ -1,0 +1,114 @@
+//! Persistent user settings (laptop name and download folder).
+
+use crate::protocol::normalize_device_name;
+use directories::{BaseDirs, UserDirs};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Settings {
+    pub device_name: String,
+    pub download_dir: PathBuf,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            device_name: default_device_name(),
+            download_dir: default_download_dir(),
+        }
+    }
+}
+
+impl Settings {
+    /// Load settings from disk. Missing or malformed files fall back to safe defaults.
+    pub fn load(path: &Path) -> Self {
+        let Ok(text) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let Ok(mut settings) = serde_json::from_str::<Settings>(&text) else {
+            return Self::default();
+        };
+        settings.device_name = normalize_device_name(&settings.device_name)
+            .unwrap_or_else(|_| default_device_name());
+        if settings.download_dir.as_os_str().is_empty() {
+            settings.download_dir = default_download_dir();
+        }
+        settings
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create the settings folder: {e}"))?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("Could not encode settings: {e}"))?;
+        fs::write(path, json).map_err(|e| format!("Could not save settings: {e}"))
+    }
+}
+
+pub fn default_device_name() -> String {
+    let raw = hostname::get()
+        .ok()
+        .and_then(|name| name.into_string().ok())
+        .unwrap_or_else(|| "My Laptop".to_string());
+    normalize_device_name(&raw).unwrap_or_else(|_| "My Laptop".to_string())
+}
+
+pub fn default_download_dir() -> PathBuf {
+    if let Some(dirs) = UserDirs::new() {
+        if let Some(downloads) = dirs.download_dir() {
+            return downloads.join("BeamDrop");
+        }
+    }
+    BaseDirs::new()
+        .map(|dirs| dirs.home_dir().join("Downloads").join("BeamDrop"))
+        .unwrap_or_else(|| PathBuf::from("BeamDrop Downloads"))
+}
+
+/// `%APPDATA%\BeamDrop\settings.json` on Windows, `~/.config/BeamDrop/settings.json` on Linux,
+/// and `~/Library/Application Support/BeamDrop/settings.json` on macOS.
+pub fn settings_path() -> Option<PathBuf> {
+    BaseDirs::new().map(|dirs| dirs.config_dir().join("BeamDrop").join("settings.json"))
+}
+
+pub fn load_settings() -> Settings {
+    settings_path()
+        .map(|path| Settings::load(&path))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_settings_fall_back_to_defaults() {
+        let dir = std::env::temp_dir().join(format!("beamdrop-config-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, "{ not valid json").unwrap();
+        let settings = Settings::load(&path);
+        assert!(!settings.device_name.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let dir = std::env::temp_dir().join(format!("beamdrop-config-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("nested").join("settings.json");
+        let original = Settings {
+            device_name: "Studio Laptop".into(),
+            download_dir: dir.join("incoming"),
+        };
+        original.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded, original);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

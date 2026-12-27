@@ -1,0 +1,537 @@
+/* BeamDrop frontend: shows the Rust core's state and sends it commands.
+ *
+ * Rendering rules that keep a running transfer steady:
+ *  - Snapshots carry a revision. One older than what is shown is ignored, since
+ *    command replies and events can overtake each other.
+ *  - At most one render per animation frame.
+ *  - Elements are created once per item and then patched, never rebuilt, so
+ *    buttons stay clickable, focus stays put, and animations don't restart.
+ */
+(() => {
+  "use strict";
+
+  const tauri = window.__TAURI__ || {};
+  const invoke = tauri.core && tauri.core.invoke;
+  const $ = (id) => document.getElementById(id);
+
+  const ACTIVE = new Set(["preparing", "waiting", "transferring"]);
+  const STATUS = { completed: "Completed", failed: "Failed", declined: "Declined", cancelled: "Cancelled" };
+  const PLATFORM = { windows: "Windows", macos: "macOS", linux: "Linux" };
+
+  let shown = null;
+  let renderQueued = false;
+  const statuses = new Map(); // transfer id -> last status, for notifications
+  const busyPeers = new Set();
+  const busyOffers = new Set();
+  const cancelling = new Set();
+  let dragTarget = null;
+
+  // ---------- formatting ----------
+  const number = (value) => Number(value || 0).toLocaleString();
+  const files = (count) => `${number(count)} ${count === 1 ? "file" : "files"}`;
+
+  function bytes(value) {
+    let n = Number(value) || 0;
+    if (n < 1024) return `${Math.round(n)} B`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let i = -1;
+    do { n /= 1024; i += 1; } while (n >= 1024 && i < units.length - 1);
+    return `${n.toFixed(n >= 100 ? 0 : 1)} ${units[i]}`;
+  }
+
+  function duration(seconds) {
+    const s = Math.max(1, Math.round(seconds));
+    if (s < 60) return `${s} s`;
+    if (s < 3600) return s % 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s / 60} min`;
+    return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  }
+
+  // Coarser steps for longer waits, so the estimate doesn't flicker.
+  function timeLeft(seconds) {
+    if (seconds < 10) return duration(seconds);
+    if (seconds < 60) return duration(Math.ceil(seconds / 5) * 5);
+    if (seconds < 600) return duration(Math.ceil(seconds / 15) * 15);
+    if (seconds < 3600) return `${Math.ceil(seconds / 60)} min`;
+    return duration(Math.ceil(seconds / 300) * 300);
+  }
+
+  const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const fileName = (path) => String(path || "").split("/").pop();
+  const errorText = (error) => (typeof error === "string" ? error : (error && error.message) || "Something went wrong.");
+
+  // ---------- patching the page ----------
+  function setText(node, value) {
+    if (node.textContent !== value) node.textContent = value;
+  }
+  function setAttr(node, name, value) {
+    if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+  }
+  function setClass(node, value) {
+    if (node.className !== value) node.className = value;
+  }
+
+  function create(templateId, id) {
+    const node = $(templateId).content.firstElementChild.cloneNode(true);
+    node.dataset.id = id;
+    node.parts = {};
+    node.querySelectorAll("[data-f]").forEach((part) => { node.parts[part.dataset.f] = part; });
+    return node;
+  }
+
+  /** Keep one element per item, in order, touching only what changed. */
+  function sync(container, items, templateId, patch) {
+    const existing = new Map([...container.children].map((node) => [node.dataset.id, node]));
+    const wanted = new Set(items.map((item) => item.id));
+    existing.forEach((node, id) => { if (!wanted.has(id)) node.remove(); });
+    items.forEach((item, index) => {
+      const node = existing.get(item.id) || create(templateId, item.id);
+      patch(node, node.parts, item);
+      if (container.children[index] !== node) container.insertBefore(node, container.children[index] || null);
+    });
+  }
+
+  function fillList(list, key, rows) {
+    if (list.dataset.key === key) return;
+    list.dataset.key = key;
+    list.replaceChildren(...rows().map((cells) => {
+      const li = document.createElement("li");
+      cells.forEach((cell) => {
+        const span = document.createElement("span");
+        span.textContent = cell;
+        li.append(span);
+      });
+      return li;
+    }));
+  }
+
+  // ---------- state ----------
+  function accept(snapshot) {
+    if (!snapshot || !snapshot.local) return;
+    if (shown && snapshot.revision <= shown.revision) return;
+    const first = !shown;
+    shown = snapshot;
+    notify(snapshot.transfers, first);
+    queueRender();
+  }
+
+  function queueRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => {
+      renderQueued = false;
+      if (shown) render(shown);
+    });
+  }
+
+  function notify(transfers, first) {
+    const present = new Set();
+    for (const t of transfers) {
+      present.add(t.id);
+      const before = statuses.get(t.id);
+      statuses.set(t.id, t.status);
+      if (!ACTIVE.has(t.status)) cancelling.delete(t.id);
+      if (first || !before || before === t.status) continue;
+      if (t.status === "completed" && t.direction === "receive") {
+        toast(`${files(t.filesDone)} from ${t.peerName} saved.`, "", ["Open folder", () => openPath(t.savePath)]);
+      } else if (t.status === "completed") {
+        toast(`${t.peerName} received ${files(t.filesDone)}.`);
+      } else if (t.status === "failed") {
+        toast(t.direction === "send" ? `Sending to ${t.peerName} failed.` : `Receiving from ${t.peerName} failed.`, "error");
+      }
+    }
+    for (const id of statuses.keys()) if (!present.has(id)) statuses.delete(id);
+  }
+
+  async function call(command, args) {
+    if (!invoke) throw new Error("BeamDrop's desktop bridge is not available.");
+    const result = await invoke(command, args || {});
+    accept(result);
+    return result;
+  }
+
+  // ---------- rendering ----------
+  function render(state) {
+    const { local, peers, transfers } = state;
+    const offers = state.offers.filter((offer) => !transfers.some((t) => t.id === offer.id));
+    const live = transfers.filter((t) => ACTIVE.has(t.status)).sort((a, b) => a.createdAt - b.createdAt);
+    const done = transfers.filter((t) => !ACTIVE.has(t.status)).sort((a, b) => b.finishedAt - a.finishedAt);
+
+    const title = offers.length
+      ? `${offers[0].fromName} wants to send files – BeamDrop`
+      : live.length === 1 && live[0].status === "transferring" ? `${percent(live[0])}% – BeamDrop` : "BeamDrop";
+    if (document.title !== title) document.title = title;
+
+    setText($("local-name"), local.name);
+    setText($("local-address"), local.directAddress);
+    showBanner(state.warning);
+
+    sync($("peers"), peers, "tpl-peer", patchPeer);
+    $("searching").hidden = peers.length > 0;
+
+    renderIdle(peers, offers.length + live.length === 0, done.length > 0);
+    sync($("offers"), offers, "tpl-offer", patchOffer);
+    sync($("live"), live, "tpl-live", patchLive);
+    sync($("rows"), done, "tpl-row", patchRow);
+    $("history").hidden = done.length === 0;
+    if ($("settings").open) renderSettings(local);
+  }
+
+  function showBanner(message) {
+    setText($("banner").querySelector("span"), message || "");
+    $("banner").hidden = !message;
+  }
+
+  function renderIdle(peers, visible, compact) {
+    const idle = $("idle");
+    idle.hidden = !visible;
+    setClass(idle, compact ? "idle small" : "idle");
+    let title = "Open BeamDrop on the other laptop";
+    let text = "Connect both laptops to the same Wi-Fi. The other one appears on the left, ready to receive files.";
+    if (peers.length === 1) {
+      title = `Drop files here to send them to ${peers[0].name}`;
+      text = "Or choose Send files or Folder on the left. Whole folders keep their structure, however many documents they hold.";
+    } else if (peers.length > 1) {
+      title = "Drop files onto a laptop to send them";
+      text = `${number(peers.length)} laptops are ready to receive. Whole folders keep their structure, however many documents they hold.`;
+    }
+    setText($("idle-title"), title);
+    setText($("idle-text"), text);
+  }
+
+  function patchPeer(node, p, peer) {
+    const busy = busyPeers.has(peer.id);
+    setClass(node, dragTarget === peer.id ? "peer target" : "peer");
+    setText(p.name, peer.name);
+    setText(p.meta, [PLATFORM[peer.platform], peer.isManual ? `${peer.address}:${peer.port}` : peer.address].filter(Boolean).join(", "));
+    p.remove.hidden = !peer.isManual;
+    p.files.disabled = busy;
+    p.folder.disabled = busy;
+  }
+
+  function patchOffer(node, p, offer) {
+    const busy = busyOffers.has(offer.id);
+    setText(p.title, `${offer.fromName} wants to send you ${files(offer.filesCount)}`);
+    setText(p.size, bytes(offer.totalBytes));
+    setText(p.count, offer.dirsCount ? `in ${number(offer.dirsCount)} ${offer.dirsCount === 1 ? "folder" : "folders"}` : "in total");
+    fillList(p.files, offer.id, () => {
+      const rows = offer.files.map((file) => [file.path, bytes(file.size)]);
+      if (offer.moreFiles) rows.push([`and ${number(offer.moreFiles)} more`, ""]);
+      return rows;
+    });
+    setText(p.folder, shown.local.downloadDir);
+    p.accept.disabled = busy;
+    p.decline.disabled = busy;
+  }
+
+  function percent(t) {
+    if (!t.totalBytes) return t.filesCount ? Math.floor((t.filesDone / t.filesCount) * 100) : 0;
+    return Math.min(100, Math.floor((t.bytesTransferred / t.totalBytes) * 100));
+  }
+
+  function patchLive(node, p, t) {
+    const sending = t.direction === "send";
+    const running = t.status === "transferring";
+    const stopping = cancelling.has(t.id);
+    setText(p.title, sending ? `Sending to ${t.peerName}` : `Receiving from ${t.peerName}`);
+    setText(p.cancel, stopping ? "Cancelling…" : "Cancel");
+    p.cancel.disabled = stopping;
+
+    let readout = `${percent(t)}%`;
+    if (t.status === "preparing") readout = sending ? "Reading the selected files" : "Preparing the folder";
+    if (t.status === "waiting") readout = `Waiting for ${t.peerName} to accept`;
+    setText(p.readout, readout);
+    setClass(p.readout, running ? "readout" : "readout words");
+
+    setClass(p.bar, running ? "bar" : "bar waiting");
+    if (running) {
+      setAttr(p.bar, "aria-valuenow", String(percent(t)));
+      const scale = `scaleX(${(t.totalBytes ? Math.min(1, t.bytesTransferred / t.totalBytes) : percent(t) / 100).toFixed(4)})`;
+      if (p.fill.style.transform !== scale) p.fill.style.transform = scale;
+    } else {
+      p.bar.removeAttribute("aria-valuenow");
+      p.fill.style.transform = "";
+    }
+
+    setText(p.current, running ? fileName(t.currentFile) : "");
+    setText(p.files, running ? `${number(t.filesDone)} of ${number(t.filesCount)}` : t.filesCount ? number(t.filesCount) : "–");
+    setText(p.data, running ? `${bytes(t.bytesTransferred)} of ${bytes(t.totalBytes)}` : t.filesCount ? bytes(t.totalBytes) : "–");
+    const speed = running ? t.speedBps : 0;
+    setText(p.speed, speed > 0 ? `${bytes(speed)}/s` : "–");
+    setText(p.left, speed > 0 && t.totalBytes > t.bytesTransferred ? timeLeft((t.totalBytes - t.bytesTransferred) / speed) : "–");
+    setText(p.skipping, t.skippedCount ? `${files(t.skippedCount)} couldn't be read and will be left out.` : "");
+  }
+
+  function patchRow(node, p, t) {
+    const sending = t.direction === "send";
+    setClass(node, `row ${t.status}`);
+    setAttr(p.icon, "href", sending ? "#i-up" : "#i-down");
+    setText(p.title, sending ? `To ${t.peerName}` : `From ${t.peerName}`);
+    setText(p.status, STATUS[t.status] || "");
+
+    const done = t.status === "completed";
+    const meta = [files(done ? t.filesDone : t.filesCount)];
+    if (t.filesCount) meta.push(bytes(t.totalBytes));
+    if (done && t.startedAt) meta.push(`took ${duration((t.finishedAt - t.startedAt) / 1000)}`);
+    meta.push(clock(t.finishedAt));
+    setText(p.meta, meta.join(", "));
+
+    let note = "";
+    if (t.status === "failed") note = t.error || "The transfer stopped unexpectedly.";
+    if (t.status === "cancelled") note = "Nothing from this transfer was kept on the receiving laptop.";
+    setText(p.note, note);
+
+    p.details.hidden = !t.skippedCount;
+    if (t.skippedCount) {
+      setText(p.summary, `${files(t.skippedCount)} left out`);
+      fillList(p.skipped, String(t.skippedCount), () => {
+        const rows = t.skipped.map((file) => [`${file.path}: ${file.reason}`]);
+        if (t.skippedCount > t.skipped.length) rows.push([`and ${number(t.skippedCount - t.skipped.length)} more`]);
+        return rows;
+      });
+    }
+    p.open.hidden = sending || !t.savePath || t.status === "cancelled";
+    p.retry.hidden = !t.canRetry;
+  }
+
+  function renderSettings(local) {
+    setText($("settings-download-dir"), local.downloadDir);
+    setText($("info-address"), local.directAddress);
+    const others = local.addresses.filter((ip) => !local.directAddress.startsWith(`${ip}:`));
+    $("info-others-row").hidden = others.length === 0;
+    setText($("info-others"), others.map((ip) => `${ip}:${local.tcpPort}`).join(", "));
+    setText($("info-ports"), `TCP ${local.tcpPort}, ${local.discoveryPort ? `UDP ${local.discoveryPort}` : "discovery off"}`);
+    setText($("info-version"), local.version);
+  }
+
+  // ---------- messages ----------
+  function toast(text, kind = "", action = null) {
+    const node = document.createElement("div");
+    node.className = `toast ${kind}`;
+    const span = document.createElement("span");
+    span.textContent = text;
+    node.append(span);
+    if (action) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = action[0];
+      button.addEventListener("click", () => { node.remove(); action[1](); });
+      node.append(button);
+    }
+    const stack = $("toasts");
+    stack.append(node);
+    while (stack.children.length > 3) stack.firstElementChild.remove();
+    setTimeout(() => node.remove(), action || kind ? 8000 : 5000);
+  }
+
+  // ---------- actions ----------
+  async function attempt(command, args) {
+    try {
+      return await call(command, args);
+    } catch (error) {
+      toast(errorText(error), "error");
+      return null;
+    }
+  }
+
+  const openPath = (path) => attempt("open_path", { path });
+
+  async function pickAndSend(peerId, directory) {
+    if (busyPeers.has(peerId)) return;
+    busyPeers.add(peerId);
+    queueRender();
+    try {
+      const picked = await tauri.dialog.open({
+        title: directory ? "Choose folders to send" : "Choose files to send",
+        multiple: true,
+        directory,
+      });
+      const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
+      if (paths.length) await attempt("send_files", { peerId, paths });
+    } catch (error) {
+      toast(`The file picker didn't open. ${errorText(error)}`, "error");
+    } finally {
+      busyPeers.delete(peerId);
+      queueRender();
+    }
+  }
+
+  async function answer(offerId, acceptIt) {
+    if (busyOffers.has(offerId)) return;
+    busyOffers.add(offerId);
+    queueRender();
+    await attempt("respond_offer", { offerId, accept: acceptIt });
+    busyOffers.delete(offerId);
+    queueRender();
+  }
+
+  async function cancel(transferId) {
+    if (cancelling.has(transferId)) return;
+    cancelling.add(transferId);
+    queueRender();
+    if (!(await attempt("cancel_transfer", { transferId }))) {
+      cancelling.delete(transferId);
+      queueRender();
+    }
+  }
+
+  async function addManual(event) {
+    event.preventDefault();
+    const input = $("manual-address");
+    const error = $("manual-error");
+    error.hidden = true;
+    try {
+      await call("add_manual_peer", { address: input.value.trim() });
+      input.value = "";
+    } catch (problem) {
+      error.textContent = errorText(problem);
+      error.hidden = false;
+      input.focus();
+    }
+  }
+
+  async function copyAddress() {
+    if (!shown) return;
+    try {
+      await navigator.clipboard.writeText(shown.local.directAddress);
+      toast("Direct address copied.");
+    } catch (_) {
+      toast(`Couldn't copy. The address is ${shown.local.directAddress}`, "error");
+    }
+  }
+
+  // ---------- settings ----------
+  function openSettings(focusName) {
+    if (!shown) return;
+    $("settings-name").value = shown.local.name;
+    $("name-error").hidden = true;
+    renderSettings(shown.local);
+    if (!$("settings").open) $("settings").showModal();
+    if (focusName) $("settings-name").select();
+  }
+
+  async function saveName() {
+    const error = $("name-error");
+    error.hidden = true;
+    try {
+      const snapshot = await call("update_name", { name: $("settings-name").value });
+      $("settings-name").value = snapshot.local.name;
+      toast("Laptop name saved.");
+    } catch (problem) {
+      error.textContent = errorText(problem);
+      error.hidden = false;
+    }
+  }
+
+  async function changeFolder() {
+    try {
+      const path = await tauri.dialog.open({ title: "Choose where received files are saved", directory: true });
+      if (path) await call("set_download_dir", { path });
+    } catch (error) {
+      toast(errorText(error), "error");
+    }
+  }
+
+  // ---------- drag and drop ----------
+  function dropTarget(position) {
+    const peers = shown ? shown.peers : [];
+    if (position) {
+      const scale = window.devicePixelRatio || 1;
+      const under = document.elementFromPoint(position.x / scale, position.y / scale);
+      const card = under && under.closest(".peer");
+      if (card) return card.dataset.id;
+    }
+    return peers.length === 1 ? peers[0].id : null;
+  }
+
+  function showDrag(active, target) {
+    dragTarget = active ? target : null;
+    const peers = shown ? shown.peers : [];
+    const peer = peers.find((item) => item.id === target);
+    $("drop").hidden = !active;
+    $("drop-title").textContent = peer
+      ? `Drop to send to ${peer.name}`
+      : peers.length ? "Drop onto a laptop on the left" : "No laptop nearby to send to";
+    queueRender();
+  }
+
+  function setupDragAndDrop() {
+    if (!tauri.webview) return;
+    tauri.webview.getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (payload.type === "enter" || payload.type === "over") {
+        showDrag(true, dropTarget(payload.position));
+      } else if (payload.type === "drop") {
+        const peerId = dropTarget(payload.position);
+        showDrag(false);
+        if (peerId && payload.paths.length) attempt("send_files", { peerId, paths: payload.paths });
+        else if (!peerId) toast("Drop files onto a laptop on the left to choose who gets them.");
+      } else {
+        showDrag(false);
+      }
+    });
+  }
+
+  // ---------- start ----------
+  const ACTIONS = {
+    "send-files": (id) => pickAndSend(id, false),
+    "send-folder": (id) => pickAndSend(id, true),
+    "remove-peer": (id) => attempt("remove_manual_peer", { peerId: id }),
+    "accept-offer": (id) => answer(id, true),
+    "decline-offer": (id) => answer(id, false),
+    "cancel-transfer": cancel,
+    "retry-transfer": (id) => attempt("retry_transfer", { transferId: id }),
+    "dismiss-transfer": (id) => attempt("dismiss_transfer", { transferId: id }),
+    "open-folder": (id) => {
+      const transfer = shown.transfers.find((t) => t.id === id);
+      if (transfer) openPath(transfer.savePath);
+    },
+  };
+
+  function wire() {
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-action]");
+      if (button && !button.disabled) ACTIONS[button.dataset.action](button.closest("[data-id]").dataset.id);
+    });
+    document.addEventListener("contextmenu", (event) => {
+      if (!event.target.closest("input")) event.preventDefault();
+    });
+    $("manual-form").addEventListener("submit", addManual);
+    $("manual-address").addEventListener("input", () => { $("manual-error").hidden = true; });
+    $("copy-address-btn").addEventListener("click", copyAddress);
+    $("edit-name-btn").addEventListener("click", () => openSettings(true));
+    $("settings-btn").addEventListener("click", () => openSettings(false));
+    $("close-settings-btn").addEventListener("click", () => $("settings").close());
+    $("settings").addEventListener("mousedown", (event) => {
+      if (event.target === $("settings")) $("settings").close();
+    });
+    $("save-name-btn").addEventListener("click", saveName);
+    $("settings-name").addEventListener("keydown", (event) => { if (event.key === "Enter") saveName(); });
+    $("change-folder-btn").addEventListener("click", changeFolder);
+    $("clear-finished-btn").addEventListener("click", () => attempt("clear_finished"));
+  }
+
+  async function boot() {
+    wire();
+    if (!invoke) {
+      showBanner("BeamDrop is running outside its desktop window, so transfers are unavailable.");
+      return;
+    }
+    // Listen first, then ask for the current state: whichever arrives last wins
+    // by revision, so nothing that happens in between is lost.
+    await tauri.event.listen("beamdrop-state", (event) => accept(event.payload));
+    for (let tries = 0; ; tries += 1) {
+      try {
+        await call("get_snapshot");
+        break;
+      } catch (error) {
+        if (tries === 20) {
+          showBanner(`BeamDrop didn't start properly. Close it and open it again. ${errorText(error)}`);
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+    }
+    setupDragAndDrop();
+  }
+
+  boot();
+})();

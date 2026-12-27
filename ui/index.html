@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>BeamDrop</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.6a2 2 0 0 1 1.5.7l1 1.3h6.9A2.5 2.5 0 0 1 21 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5Z"/></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+      <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5.5 11.5 6.5-6.5 6.5 6.5"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m5.5 12.5 6.5 6.5 6.5-6.5"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 2.4 17.5a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4.5M12 17h.01"/></symbol>
+    </svg>
+
+    <div class="shell">
+      <aside class="rail">
+        <div class="brand">
+          <svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="12"/><path d="M12 18h21M27 12l6 6-6 6M36 31H15M21 25l-6 6 6 6"/></svg>
+          <h1>BeamDrop</h1>
+          <button class="icon-btn" id="settings-btn" type="button" title="Settings" aria-label="Settings"><svg class="icon"><use href="#i-sliders"></use></svg></button>
+        </div>
+
+        <section class="me" aria-label="This laptop">
+          <span class="label">This laptop</span>
+          <button class="me-name" id="edit-name-btn" type="button" title="Change this laptop's name">
+            <strong id="local-name">&nbsp;</strong><svg class="icon"><use href="#i-edit"></use></svg>
+          </button>
+          <button class="me-address" id="copy-address-btn" type="button" title="Copy this laptop's direct address">
+            <span id="local-address">&nbsp;</span><svg class="icon"><use href="#i-copy"></use></svg>
+          </button>
+        </section>
+
+        <section class="nearby" aria-labelledby="nearby-heading">
+          <h2 id="nearby-heading">Nearby laptops</h2>
+          <ul class="peers" id="peers"></ul>
+          <p class="searching" id="searching"><i aria-hidden="true"></i>Searching your Wi-Fi. Open BeamDrop on the other laptop.</p>
+        </section>
+
+        <form class="manual" id="manual-form" autocomplete="off">
+          <label for="manual-address">Not listed? Enter its direct address</label>
+          <div class="field-row">
+            <input id="manual-address" type="text" spellcheck="false" placeholder="192.168.1.42:47421" maxlength="64" />
+            <button type="submit" class="btn on-dark" id="manual-submit">Add</button>
+          </div>
+          <p class="field-error" id="manual-error" role="alert" hidden></p>
+        </form>
+      </aside>
+
+      <main class="stage">
+        <div id="banner" class="banner" role="alert" hidden><svg class="icon"><use href="#i-alert"></use></svg><span></span></div>
+
+        <section class="idle" id="idle">
+          <svg class="scene" viewBox="0 0 640 230" role="img" aria-label="Documents moving from one laptop to another">
+            <path class="ground" d="M0 196h640v34H0z"/>
+            <g class="lap"><path class="shell-a" d="M50 60a12 12 0 0 1 12-12h146a12 12 0 0 1 12 12v112H50z"/><path class="screen" d="M62 60h146v100H62z"/><path class="base" d="M26 172h218l-12 20a8 8 0 0 1-7 4H45a8 8 0 0 1-7-4z"/><path class="glyph" d="M135 134V90m-18 18 18-18 18 18"/></g>
+            <g class="lap"><path class="shell-a" d="M420 60a12 12 0 0 1 12-12h146a12 12 0 0 1 12 12v112H420z"/><path class="screen" d="M432 60h146v100H432z"/><path class="base" d="M396 172h218l-12 20a8 8 0 0 1-7 4H415a8 8 0 0 1-7-4z"/><path class="glyph" d="M505 90v44m-18-18 18 18 18-18"/></g>
+            <path class="path" d="M222 62C270 8 370 8 418 62"/>
+            <g class="doc d1"><path d="M0 0h26l10 10v36H0z"/><path class="fold" d="M26 0v10h10z"/><path class="ink" d="M7 18h22M7 26h22M7 34h14"/></g>
+            <g class="doc d2"><path d="M0 0h26l10 10v36H0z"/><path class="fold" d="M26 0v10h10z"/><path class="ink" d="M7 18h22M7 26h22M7 34h14"/></g>
+            <g class="doc d3"><path d="M0 0h26l10 10v36H0z"/><path class="fold" d="M26 0v10h10z"/><path class="ink" d="M7 18h22M7 26h22M7 34h14"/></g>
+          </svg>
+          <h2 id="idle-title">Open BeamDrop on the other laptop</h2>
+          <p id="idle-text">Connect both laptops to the same Wi-Fi. The other one appears on the left, ready to receive files.</p>
+        </section>
+
+        <div id="offers" class="stack" aria-live="assertive"></div>
+        <div id="live" class="stack"></div>
+
+        <section class="history" id="history" hidden>
+          <header>
+            <h2>Finished</h2>
+            <button class="btn quiet" id="clear-finished-btn" type="button">Clear list</button>
+          </header>
+          <ul id="rows"></ul>
+        </section>
+      </main>
+    </div>
+
+    <template id="tpl-peer">
+      <li class="peer">
+        <div class="peer-head">
+          <strong data-f="name"></strong>
+          <button class="icon-btn" data-f="remove" data-action="remove-peer" type="button" title="Remove this laptop" aria-label="Remove this laptop"><svg class="icon"><use href="#i-x"></use></svg></button>
+        </div>
+        <span class="peer-meta" data-f="meta"></span>
+        <div class="peer-actions">
+          <button class="btn primary" data-f="files" data-action="send-files" type="button"><svg class="icon"><use href="#i-file"></use></svg>Send files</button>
+          <button class="btn on-dark" data-f="folder" data-action="send-folder" type="button"><svg class="icon"><use href="#i-folder"></use></svg>Folder</button>
+        </div>
+      </li>
+    </template>
+
+    <template id="tpl-offer">
+      <article class="offer">
+        <div class="offer-main">
+          <h2 data-f="title"></h2>
+          <p class="offer-size"><b data-f="size"></b> <span data-f="count"></span></p>
+          <ul class="offer-files" data-f="files"></ul>
+        </div>
+        <div class="offer-side">
+          <button class="btn primary big" data-f="accept" data-action="accept-offer" type="button">Accept</button>
+          <button class="btn big" data-f="decline" data-action="decline-offer" type="button">Decline</button>
+          <p>Saves to a new folder in <span data-f="folder"></span></p>
+        </div>
+      </article>
+    </template>
+
+    <template id="tpl-live">
+      <article class="live">
+        <header>
+          <h2 data-f="title"></h2>
+          <button class="btn" data-f="cancel" data-action="cancel-transfer" type="button">Cancel</button>
+        </header>
+        <p class="readout" data-f="readout"></p>
+        <div class="bar" data-f="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i data-f="fill"></i></div>
+        <p class="current" data-f="current"></p>
+        <dl class="facts">
+          <div><dt>Files</dt><dd data-f="files"></dd></div>
+          <div><dt>Data</dt><dd data-f="data"></dd></div>
+          <div><dt>Speed</dt><dd data-f="speed"></dd></div>
+          <div><dt>Time left</dt><dd data-f="left"></dd></div>
+        </dl>
+        <p class="skipping" data-f="skipping"></p>
+      </article>
+    </template>
+
+    <template id="tpl-row">
+      <li class="row">
+        <svg class="icon dir"><use data-f="icon"></use></svg>
+        <div class="row-main">
+          <strong data-f="title"></strong>
+          <span class="row-meta" data-f="meta"></span>
+          <p class="row-note" data-f="note"></p>
+          <details data-f="details"><summary data-f="summary"></summary><ul data-f="skipped"></ul></details>
+        </div>
+        <span class="status" data-f="status"></span>
+        <div class="row-actions">
+          <button class="btn" data-f="open" data-action="open-folder" type="button">Open folder</button>
+          <button class="btn" data-f="retry" data-action="retry-transfer" type="button">Send again</button>
+          <button class="icon-btn" data-action="dismiss-transfer" type="button" title="Remove from list" aria-label="Remove from list"><svg class="icon"><use href="#i-x"></use></svg></button>
+        </div>
+      </li>
+    </template>
+
+    <dialog id="settings" aria-labelledby="settings-title">
+      <header>
+        <h2 id="settings-title">Settings</h2>
+        <button class="icon-btn" id="close-settings-btn" type="button" aria-label="Close settings"><svg class="icon"><use href="#i-x"></use></svg></button>
+      </header>
+      <div class="dialog-body">
+        <section>
+          <label for="settings-name">Laptop name</label>
+          <div class="field-row">
+            <input id="settings-name" type="text" maxlength="32" autocomplete="off" />
+            <button class="btn" id="save-name-btn" type="button">Save name</button>
+          </div>
+          <p class="field-error" id="name-error" role="alert" hidden></p>
+          <p class="hint">Other laptops see this name.</p>
+        </section>
+        <section>
+          <span class="as-label">Received files</span>
+          <div class="field-row">
+            <output class="path" id="settings-download-dir"></output>
+            <button class="btn" id="change-folder-btn" type="button">Change folder</button>
+          </div>
+          <p class="hint">Every transfer gets its own folder here, so nothing is overwritten.</p>
+        </section>
+        <section>
+          <span class="as-label">If a laptop doesn't appear</span>
+          <ul class="help">
+            <li>Use the same Wi-Fi on both laptops. Guest networks often block laptops from reaching each other.</li>
+            <li>When Windows Firewall asks, allow BeamDrop. If your Wi-Fi is set to Public, tick public networks too.</li>
+            <li>Turn off any VPN, or type this laptop's direct address on the other one.</li>
+          </ul>
+          <dl class="network">
+            <div><dt>Direct address</dt><dd id="info-address"></dd></div>
+            <div id="info-others-row"><dt>Other addresses</dt><dd id="info-others"></dd></div>
+            <div><dt>Ports</dt><dd id="info-ports"></dd></div>
+            <div><dt>Version</dt><dd id="info-version"></dd></div>
+          </dl>
+        </section>
+      </div>
+    </dialog>
+
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+    <div id="drop" class="drop" aria-hidden="true" hidden><strong id="drop-title"></strong></div>
+
+    <script src="app.js"></script>
+  </body>
+</html>
