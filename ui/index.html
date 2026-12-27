@@ -100,16 +100,21 @@
 
     <template id="tpl-offer">
       <article class="offer">
-        <div class="offer-main">
-          <h2 data-f="title"></h2>
-          <p class="offer-size"><b data-f="size"></b> <span data-f="count"></span></p>
-          <ul class="offer-files" data-f="files"></ul>
-        </div>
-        <div class="offer-side">
-          <button class="btn primary big" data-f="accept" data-action="accept-offer" type="button">Accept</button>
-          <button class="btn big" data-f="decline" data-action="decline-offer" type="button">Decline</button>
-          <p>Saves to a new folder in <span data-f="folder"></span></p>
-        </div>
+        <header>
+          <div>
+            <h2 data-f="title"></h2>
+            <p class="offer-total" data-f="total"></p>
+          </div>
+          <div class="offer-actions">
+            <button class="btn big" data-f="decline" data-action="decline-offer" type="button">Decline</button>
+            <button class="btn primary big" data-f="accept" data-action="accept-offer" type="button">Accept</button>
+          </div>
+        </header>
+        <div class="offer-files" data-f="files" tabindex="0" role="group" aria-label="Files being offered"></div>
+        <footer>
+          <p><span>Saves to a new folder in</span> <b data-f="folder"></b></p>
+          <button class="btn" data-action="change-folder" type="button">Change folder</button>
+        </footer>
       </article>
     </template>
 

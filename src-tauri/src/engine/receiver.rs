@@ -15,7 +15,7 @@ use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-const OFFER_PREVIEW_FILES: usize = 5;
+const OFFER_PREVIEW_FILES: usize = 50;
 
 pub(super) async fn handle_incoming(inner: Arc<Inner>, stream: TcpStream, peer_addr: SocketAddr) {
     let _ = stream.set_nodelay(true);

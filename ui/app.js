@@ -208,17 +208,72 @@
     p.folder.disabled = busy;
   }
 
+  const KINDS = {
+    pdf: "pdf", doc: "doc", docx: "doc", odt: "doc", rtf: "doc",
+    xls: "sheet", xlsx: "sheet", ods: "sheet", csv: "sheet",
+    ppt: "slides", pptx: "slides", odp: "slides",
+    jpg: "image", jpeg: "image", png: "image", heic: "image", webp: "image", gif: "image",
+  };
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  /** One file: type, name shortened in the middle so its ending stays readable, size. */
+  function offerFile(name, size) {
+    const li = element("li");
+    const dot = name.lastIndexOf(".");
+    const ext = dot > 0 && name.length - dot <= 6 ? name.slice(dot + 1) : "";
+    const kind = KINDS[ext.toLowerCase()];
+    li.append(element("span", kind ? `kind ${kind}` : "kind", ext ? ext.toUpperCase() : "File"));
+    const label = element("span", "name");
+    label.title = name;
+    const chars = Array.from(name);
+    const tail = chars.length > 24 ? 14 : 0;
+    label.append(element("span", "", chars.slice(0, chars.length - tail).join("")), element("span", "", tail ? chars.slice(-tail).join("") : ""));
+    li.append(label, element("span", "size", bytes(size)));
+    return li;
+  }
+
+  /** Files listed under the folder they are in, so its name appears once. */
+  function offerFiles(offer) {
+    const folders = new Map();
+    for (const file of offer.files) {
+      const slash = file.path.lastIndexOf("/");
+      const folder = slash < 0 ? "" : file.path.slice(0, slash);
+      if (!folders.has(folder)) folders.set(folder, element("ul"));
+      folders.get(folder).append(offerFile(file.path.slice(slash + 1), file.size));
+    }
+    const nodes = [];
+    for (const [folder, list] of folders) {
+      if (folder) {
+        const heading = element("h3");
+        const icon = $("tpl-peer").content.querySelector('[data-f="folder"] svg').cloneNode(true);
+        heading.append(icon, element("span", "", folder.replaceAll("/", " / ")));
+        nodes.push(heading);
+      }
+      nodes.push(list);
+    }
+    if (offer.moreFiles) nodes.push(element("p", "more", `and ${files(offer.moreFiles).replace(" ", " more ")}`));
+    return nodes;
+  }
+
   function patchOffer(node, p, offer) {
     const busy = busyOffers.has(offer.id);
-    setText(p.title, `${offer.fromName} wants to send you ${files(offer.filesCount)}`);
-    setText(p.size, bytes(offer.totalBytes));
-    setText(p.count, offer.dirsCount ? `in ${number(offer.dirsCount)} ${offer.dirsCount === 1 ? "folder" : "folders"}` : "in total");
-    fillList(p.files, offer.id, () => {
-      const rows = offer.files.map((file) => [file.path, bytes(file.size)]);
-      if (offer.moreFiles) rows.push([`and ${number(offer.moreFiles)} more`, ""]);
-      return rows;
-    });
-    setText(p.folder, shown.local.downloadDir);
+    setText(p.title, `${offer.fromName} wants to send`);
+    setText(p.total, `${files(offer.filesCount)}, ${bytes(offer.totalBytes)}`);
+    if (p.files.dataset.key !== offer.id) {
+      p.files.dataset.key = offer.id;
+      p.files.replaceChildren(...offerFiles(offer));
+    }
+    // Let long paths wrap after a backslash instead of inside a folder name.
+    if (p.folder.dataset.path !== shown.local.downloadDir) {
+      p.folder.dataset.path = shown.local.downloadDir;
+      p.folder.replaceChildren(...shown.local.downloadDir.split(/(?<=[\\/])/).flatMap((part) => [part, element("wbr")]));
+    }
     p.accept.disabled = busy;
     p.decline.disabled = busy;
   }
@@ -477,6 +532,7 @@
     "remove-peer": (id) => attempt("remove_manual_peer", { peerId: id }),
     "accept-offer": (id) => answer(id, true),
     "decline-offer": (id) => answer(id, false),
+    "change-folder": () => changeFolder(),
     "cancel-transfer": cancel,
     "retry-transfer": (id) => attempt("retry_transfer", { transferId: id }),
     "dismiss-transfer": (id) => attempt("dismiss_transfer", { transferId: id }),

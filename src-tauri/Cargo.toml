@@ -1,6 +1,6 @@
 [package]
 name = "beamdrop"
-version = "1.1.1"
+version = "1.1.2"
 license = "MIT"
 description = "Encrypted, peer-to-peer file transfer over your local Wi-Fi."
 authors = ["BeamDrop"]
@@ -35,9 +35,13 @@ if-addrs = "0.16"
 directories = "6"
 hostname = "0.4"
 thiserror = "2"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls"] }
 
 [profile.release]
 codegen-units = 1
 lto = true
 opt-level = 3
 strip = true
+
+[target."cfg(windows)".dependencies]
+tauri-winrt-notification = "0.7.3"

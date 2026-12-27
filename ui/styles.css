@@ -172,22 +172,35 @@ input {
 .scene .d2 { offset-distance: 50%; }
 .scene .d3 { offset-distance: 86%; }
 
-/* Someone wants to send */
-.offer { display: grid; grid-template-columns: minmax(0, 1fr) 212px; gap: 32px; padding: 28px; border-radius: 12px; background: var(--beam); color: #fff; }
-.offer h2 { font: 650 28px/1.15 var(--display); letter-spacing: -.02em; overflow-wrap: anywhere; }
-.offer-size { margin-top: 8px; font-size: 16px; }
-.offer-size b { font-weight: 650; }
-.offer-files { margin-top: 20px; font-size: 14px; }
-.offer-files li { display: flex; gap: 16px; padding: 5px 0; border-top: 1px solid #ffffff40; }
-.offer-files span:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.offer-files span:last-child { font-variant-numeric: tabular-nums; }
-.offer-side { display: flex; flex-direction: column; gap: 10px; }
-.offer-side p { margin-top: 6px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
-.offer .btn { border-color: #ffffff80; color: #fff; }
-.offer .btn:hover:not(:disabled) { background: #ffffff24; }
-.offer .btn.primary { background: #fff; border-color: #fff; color: #1a3fcb; }
-.offer .btn.primary:hover:not(:disabled) { background: #e6ebff; }
-.offer :focus-visible { outline-color: #fff; }
+/* Someone wants to send. The blue outline marks the one card that needs an answer. */
+.offer { border: 2px solid var(--beam); border-radius: 12px; overflow: hidden; }
+.offer header { display: flex; align-items: flex-start; gap: 24px; padding: 24px 28px; }
+.offer header > div:first-child { flex: 1; }
+.offer h2 { font: 600 18px/1.35 var(--display); overflow-wrap: anywhere; }
+.offer-total { margin-top: 2px; font: 650 40px/1.15 var(--display); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.offer-actions { display: flex; gap: 10px; flex: none; }
+.offer-actions .btn { min-width: 116px; }
+.offer-files { max-height: 316px; padding: 6px 28px 14px; overflow-y: auto; background: var(--panel); scrollbar-width: thin; scrollbar-color: #a9b0ba transparent; }
+.offer-files:focus-visible { outline-offset: -4px; }
+.offer-files h3 { display: flex; align-items: center; gap: 10px; margin: 0; padding: 12px 0 6px; font: 600 14px/1.4 var(--text); overflow-wrap: anywhere; }
+.offer-files h3 .icon { color: var(--beam); }
+.offer-files ul + ul { margin-top: 6px; }
+.offer-files li { display: flex; align-items: center; gap: 12px; min-height: 36px; font-size: 14px; }
+.offer-files h3 + ul { padding-left: 28px; }
+.offer-files .kind { flex: none; width: 46px; padding: 2px 0; border-radius: 4px; background: var(--stage); font-size: 12px; font-weight: 600; text-align: center; color: var(--muted); }
+.offer-files .kind.pdf { color: #b3261e; }
+.offer-files .kind.doc { color: #1f4fbf; }
+.offer-files .kind.sheet { color: #0a6b45; }
+.offer-files .kind.slides { color: #a8430b; }
+.offer-files .kind.image { color: #7a2f9e; }
+.offer-files .name { flex: 1; display: flex; white-space: pre; }
+.offer-files .name span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.offer-files .name span:last-child { flex: none; }
+.offer-files .size { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.offer-files .more { padding-top: 8px; font-size: 14px; color: var(--muted); }
+.offer footer { display: flex; align-items: center; gap: 24px; padding: 14px 28px; }
+.offer footer p { flex: 1; font-size: 14px; color: var(--muted); }
+.offer footer b { font-weight: 600; color: var(--ink); overflow-wrap: break-word; }
 
 /* A running transfer. On its own it owns the stage; several share it. */
 .live { padding: 24px; border-radius: 12px; background: var(--panel); }
@@ -269,7 +282,11 @@ dialog label, .as-label { display: block; margin-bottom: 8px; font-weight: 600; 
   .shell { grid-template-columns: 288px minmax(0, 1fr); }
   .drop { left: 288px; }
   .stage { padding: 24px 28px 32px; }
-  .offer { grid-template-columns: minmax(0, 1fr) 176px; gap: 24px; padding: 24px; }
+  .offer header { padding: 20px 24px; gap: 16px; }
+  .offer-total { font-size: 32px; }
+  .offer-actions .btn { min-width: 100px; }
+  .offer-files { padding-inline: 24px; }
+  .offer footer { padding-inline: 24px; }
 }
 @media (max-height: 720px) {
   .rail { gap: 20px; padding-block: 18px 16px; }
