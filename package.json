@@ -1,7 +1,7 @@
 {
   "name": "beamdrop",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "license": "MIT",
   "description": "Encrypted, peer-to-peer file transfer over your local Wi-Fi.",
   "scripts": {
