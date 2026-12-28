@@ -866,6 +866,9 @@ async fn send_after_handshake(
     check_remote_control(channel, peer_name).await?;
 
     // --- Wait for final verification -------------------------------------------
+    // Progress is only reported a few times per second. The last report has to
+    // go out, or the wait for the receiver looks like a transfer that is stuck.
+    inner.publish();
     // A CANCEL sent from here on would only be read after COMPLETE, when the
     // receiver already has every file. So its answer decides how this ended;
     // pressing Cancel only shortens the wait for it.

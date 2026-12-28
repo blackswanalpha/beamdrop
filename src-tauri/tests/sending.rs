@@ -619,3 +619,43 @@ async fn folders_differing_by_case_account_for_every_file() {
             .contains("Nothing in this folder was sent"));
     }
 }
+
+/// The window says that it waits for the other device to save the files. For
+/// that it has to hear that everything was sent, however fast that went.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quick_transfer_still_reports_that_everything_was_sent() {
+    let dir = TestDir::new("allsent");
+    let folder = dir.join("Notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    for i in 0..20 {
+        std::fs::write(folder.join(format!("{i}.txt")), b"short").unwrap();
+    }
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let options = EngineOptions {
+        settings: Settings {
+            device_name: "Sender".into(),
+            download_dir: dir.join("sender"),
+            ..Default::default()
+        },
+        settings_path: None,
+        tcp_port: 0,
+        discovery_port: 0,
+        enable_broadcast: false,
+        extra_announce_targets: Vec::new(),
+        device_id: None,
+    };
+    let on_change = Box::new(move |s: Snapshot| log.lock().unwrap().extend(s.transfers));
+    let sender = Engine::start(options, on_change).await.unwrap();
+    let receiver = start("Receiver", &dir.join("receiver")).await;
+    let id = send(&sender, receiver.snapshot().local.tcp_port, &[folder]);
+    wait_offer(&receiver, &id).await;
+    receiver.respond_offer(&id, true).unwrap();
+    assert_eq!(wait_done(&sender, &id).await.status, "completed");
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter()
+            .any(|t| t.status == "transferring" && t.files_done == 20 && t.bytes_transferred == 100),
+        "never heard that everything was sent"
+    );
+}
