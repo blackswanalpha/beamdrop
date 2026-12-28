@@ -15,7 +15,6 @@
   const $ = (id) => document.getElementById(id);
 
   const ACTIVE = new Set(["preparing", "waiting", "transferring"]);
-  const STATUS = { completed: "Completed", failed: "Failed", declined: "Declined", cancelled: "Cancelled" };
   const PLATFORM = { windows: "Windows", macos: "macOS", linux: "Linux" };
 
   let shown = null;
@@ -26,6 +25,7 @@
   const busyPeers = new Set();
   const busyOffers = new Set();
   const cancelling = new Set();
+  const retrying = new Set();
   let dragTarget = null;
 
   // ---------- formatting ----------
@@ -57,7 +57,13 @@
     return duration(Math.ceil(seconds / 300) * 300);
   }
 
-  const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  /** The time, with the date in front once it is no longer today. */
+  function when(ms) {
+    const date = new Date(ms);
+    const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (date.toDateString() === new Date().toDateString()) return time;
+    return `${date.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
+  }
   const fileName = (path) => String(path || "").split("/").pop();
   const errorText = (error) => (typeof error === "string" ? error : (error && error.message) || "Something went wrong.");
 
@@ -380,32 +386,57 @@
     });
   }
 
+  /** What happened, as one sentence, and the icon that goes with it. */
+  function outcome(t) {
+    const sending = t.direction === "send";
+    const action = sending ? `Sending to ${t.peerName}` : `Receiving from ${t.peerName}`;
+    if (t.status === "failed") return [`${action} failed`, "#i-alert"];
+    if (t.status === "cancelled") return [`${action} was cancelled`, "#i-stop"];
+    // Also the outcome of an offer that nobody answered in time.
+    if (t.status === "declined") return [`${t.peerName} didn't accept your files`, "#i-stop"];
+    const count = t.filesDone ? files(t.filesDone) : "No files";
+    return sending
+      ? [`${count} sent to ${t.peerName}`, "#i-up"]
+      : [`${count} received from ${t.peerName}`, "#i-down"];
+  }
+
   function patchRow(node, p, t) {
     const sending = t.direction === "send";
-    setClass(node, `row ${t.status}`);
-    setAttr(p.icon, "href", sending ? "#i-up" : "#i-down");
-    setText(p.title, sending ? `To ${t.peerName}` : `From ${t.peerName}`);
-    setText(p.status, STATUS[t.status] || "");
-
     const done = t.status === "completed";
-    const meta = [files(done ? t.filesDone : t.filesCount)];
-    if (t.filesCount) meta.push(bytes(t.totalBytes));
-    if (done && t.startedAt) meta.push(`took ${duration((t.finishedAt - t.startedAt) / 1000)}`);
-    meta.push(clock(t.finishedAt));
-    setText(p.meta, meta.join(", "));
+    const [title, icon] = outcome(t);
+    setClass(node, done && !t.filesDone ? "row" : `row ${t.status}`);
+    setAttr(p.icon, "href", icon);
+    setText(p.title, title);
+
+    const size = [];
+    if (!done && t.filesCount) size.push(files(t.filesCount));
+    if (t.filesCount && t.totalBytes) size.push(bytes(t.totalBytes));
+    let meta = size.join(", ");
+    if (done && meta && t.startedAt) meta += ` in ${duration((t.finishedAt - t.startedAt) / 1000)}`;
+    setText(p.meta, meta);
+    setText(p.time, when(t.finishedAt));
 
     let note = "";
     if (t.status === "failed") note = t.error || "The transfer stopped unexpectedly.";
-    if (t.status === "cancelled") note = "Nothing from this transfer was kept on the receiving laptop.";
+    if (t.status === "cancelled") note = `No files were kept on ${sending ? t.peerName : "this laptop"}.`;
     setText(p.note, note);
+
+    // A cancelled transfer deletes its folder; a failed one keeps it if files arrived.
+    const saved = !sending && t.savePath && t.status !== "cancelled";
+    p.saved.hidden = !saved;
+    if (saved) {
+      setText(p.folder, t.savePath.split(/[\\/]/).pop());
+      setAttr(p.saved, "title", t.savePath);
+    }
 
     p.details.hidden = !t.skippedCount;
     if (t.skippedCount) {
       setText(p.summary, `${files(t.skippedCount)} left out`);
       fillSkipped(p.skipped, t);
     }
-    p.open.hidden = sending || !t.savePath || t.status === "cancelled";
+    p.open.hidden = !saved;
     p.retry.hidden = !t.canRetry;
+    p.retry.disabled = retrying.has(t.id);
   }
 
   function renderSettings(local) {
@@ -498,6 +529,15 @@
       cancelling.delete(transferId);
       queueRender();
     }
+  }
+
+  async function retry(transferId) {
+    if (retrying.has(transferId)) return;
+    retrying.add(transferId);
+    queueRender();
+    await attempt("retry_transfer", { transferId });
+    retrying.delete(transferId);
+    queueRender();
   }
 
   async function addManual(event) {
@@ -623,7 +663,7 @@
     "decline-offer": (id) => answer(id, false),
     "change-folder": () => changeFolder(),
     "cancel-transfer": cancel,
-    "retry-transfer": (id) => attempt("retry_transfer", { transferId: id }),
+    "retry-transfer": retry,
     "dismiss-transfer": (id) => attempt("dismiss_transfer", { transferId: id }),
     "open-folder": (id) => {
       const transfer = shown.transfers.find((t) => t.id === id);

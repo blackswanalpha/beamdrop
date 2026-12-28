@@ -17,6 +17,7 @@
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
       <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5.5 11.5 6.5-6.5 6.5 6.5"/></symbol>
       <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m5.5 12.5 6.5 6.5 6.5-6.5"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></symbol>
       <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 2.4 17.5a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4.5M12 17h.01"/></symbol>
     </svg>
 
@@ -152,14 +153,14 @@
 
     <template id="tpl-row">
       <li class="row">
-        <svg class="icon dir"><use data-f="icon"></use></svg>
+        <svg class="icon mark" aria-hidden="true"><use data-f="icon"></use></svg>
         <div class="row-main">
-          <strong data-f="title"></strong>
-          <span class="row-meta" data-f="meta"></span>
+          <h3 data-f="title"></h3>
+          <p class="row-meta"><span data-f="meta"></span><span data-f="time"></span></p>
           <p class="row-note" data-f="note"></p>
+          <p class="row-saved" data-f="saved"><svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span data-f="folder"></span></p>
           <details data-f="details"><summary data-f="summary"></summary><ul data-f="skipped"></ul></details>
         </div>
-        <span class="status" data-f="status"></span>
         <div class="row-actions">
           <button class="btn" data-f="open" data-action="open-folder" type="button">Open folder</button>
           <button class="btn" data-f="retry" data-action="retry-transfer" type="button">Send again</button>
