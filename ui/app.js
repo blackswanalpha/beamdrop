@@ -33,6 +33,7 @@
   const retrying = new Set();
   const movedAt = new WeakMap(); // card button -> when it last appeared or moved
   let tooSoon = false; // whether the last press came before its button had settled
+  let lastPress = null; // action of the last press that counted
   let focused = null; // what the person last moved the focus to
   let focusRing = false; // whether they did it with the keyboard
   let dragTarget = null;
@@ -198,9 +199,11 @@
 
   function judgePress(event) {
     const button = event.target.closest("[data-action]");
+    const action = button && button.dataset.action;
     // Quick presses on the × of finished rows are meant for one row after another.
-    tooSoon = Boolean(button) && button.dataset.action !== "dismiss-transfer"
-      && performance.now() - movedAt.get(button) < SETTLE_MS;
+    const nextRow = action === "dismiss-transfer" && lastPress === action;
+    tooSoon = Boolean(button) && !nextRow && performance.now() - movedAt.get(button) < SETTLE_MS;
+    lastPress = tooSoon ? null : action;
     // Someone clicking impatiently has to stop first.
     if (tooSoon) unsettle([button]);
   }
@@ -559,17 +562,23 @@
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = action[0];
-      button.addEventListener("click", () => {
-        node.remove();
-        unsettle(cardButtons()); // one of them may have been below
-        action[1]();
-      });
+      button.addEventListener("click", () => { removeToast(node); action[1](); });
       node.append(button);
     }
     const stack = $("toasts");
     stack.append(node);
-    while (stack.children.length > 3) stack.firstElementChild.remove();
-    setTimeout(() => node.remove(), action || kind ? 8000 : 5000);
+    while (stack.children.length > 3) removeToast(stack.firstElementChild);
+    setTimeout(() => removeToast(node), action || kind ? 8000 : 5000);
+  }
+
+  /** A press meant for the message must not reach a button that was below it. */
+  function removeToast(node) {
+    const toast = node.getBoundingClientRect();
+    node.remove();
+    unsettle(cardButtons().filter((button) => {
+      const { left, right, top, bottom } = button.getBoundingClientRect();
+      return left < toast.right && right > toast.left && top < toast.bottom && bottom > toast.top;
+    }));
   }
 
   // ---------- actions ----------
