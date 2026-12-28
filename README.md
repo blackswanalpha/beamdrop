@@ -45,13 +45,13 @@ Requirements: 64-bit Windows 10 or 11 with the Microsoft Edge WebView2 Runtime (
 5. The transfer card shows progress, files done, speed and time left. Both sides show **Completed** when every file has been received and its checksum matched. Files that couldn't be read are listed with the reason.
 6. On the receiver, **Open folder** opens the folder where the files were saved.
 
-Received files go into a new folder per transfer inside your download folder:
+Received files go into one folder per sending laptop inside your download folder:
 
 ```
-Downloads\BeamDrop\<Sender name>-<YYYYMMDD-HHMMSS>\
+Downloads\BeamDrop\<Sender name>\
 ```
 
-If a folder with that name already exists, `-2`, `-3`, ... is appended. Files keep their modified dates. Change the download folder and the laptop name in **Settings**.
+Nothing is overwritten: if a file or folder with the same name is already there, the new one becomes `name (2)`, `name (3)`, ... Laptops with the same name share a folder. Files keep their modified dates. Change the download folder and the laptop name in **Settings**.
 
 ### If the other laptop doesn't appear
 
@@ -79,7 +79,7 @@ Versions before 1.2.0 don't have this feature. Install 1.2.0 or newer once by ha
 
 - Cancel on either side while an offer is waiting or a transfer is running.
 - Cancelling deletes everything received in that transfer.
-- If a transfer fails, for example because the Wi-Fi dropped, files that already arrived and passed their checksum are kept. **Send again** on the sending laptop sends the whole selection again into a new folder.
+- If a transfer fails, for example because the Wi-Fi dropped, files that already arrived and passed their checksum are kept. **Send again** on the sending laptop sends the whole selection again; it is saved next to what already arrived, with numbered names where they clash.
 - Closing BeamDrop during a transfer asks for confirmation first, and Windows is kept awake until transfers finish.
 
 ---

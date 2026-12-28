@@ -7,8 +7,8 @@ use crate::crypto::{SecureChannel, SecurityError};
 use crate::protocol::*;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::collections::HashSet;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::fs::{self, File, OpenOptions};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -219,8 +219,8 @@ pub(super) async fn handle_incoming(inner: Arc<Inner>, stream: TcpStream, peer_a
         send_error_best_effort(&mut channel, "The transfer was closed on the other laptop.").await;
         return;
     };
-    let batch = match create_batch_dir(&inner, &from_name, total_bytes).await {
-        Ok(batch) => batch,
+    let folder = match open_sender_folder(&inner, &from_name, total_bytes).await {
+        Ok(folder) => folder,
         Err(message) => {
             send_error_best_effort(&mut channel, &message).await;
             drain(&mut channel).await;
@@ -229,26 +229,25 @@ pub(super) async fn handle_incoming(inner: Arc<Inner>, stream: TcpStream, peer_a
         }
     };
     inner.with_transfer(&record_id, |record| {
-        record.save_path = Some(batch.to_string_lossy().to_string());
+        record.save_path = Some(folder.to_string_lossy().to_string());
         record.current_file = offer.files.first().map(|file| file.path.clone());
     });
 
-    // Partial downloads live in a random hidden subfolder so their names can
-    // never collide with real files from the offer.
-    let tmp_dir = batch.join(format!(".beamdrop-{}", Uuid::new_v4().simple()));
-    if let Err(message) = prepare_batch(&batch, &tmp_dir, &validated).await {
-        send_error_best_effort(&mut channel, &message).await;
-        remove_dir(&batch).await;
-        inner.with_transfer(&record_id, |record| record.save_path = None);
-        inner.finalize_transfer(&record_id, TransferStatus::Failed, Some(message));
-        return;
-    }
+    let mut destination = match Destination::new(folder).prepare(&validated).await {
+        Ok(destination) => destination,
+        Err(message) => {
+            send_error_best_effort(&mut channel, &message).await;
+            inner.with_transfer(&record_id, |record| record.save_path = None);
+            inner.finalize_transfer(&record_id, TransferStatus::Failed, Some(message));
+            return;
+        }
+    };
     let accepted_message = Decision { accepted: true, reason: None };
     if send_json_frame_timeout(&mut channel, FRAME_DECISION, &accepted_message, CONTROL_TIMEOUT)
         .await
         .is_err()
     {
-        remove_dir(&batch).await;
+        destination.discard().await;
         inner.with_transfer(&record_id, |record| record.save_path = None);
         inner.finalize_transfer(
             &record_id,
@@ -271,8 +270,7 @@ pub(super) async fn handle_incoming(inner: Arc<Inner>, stream: TcpStream, peer_a
         &mut channel,
         &offer,
         &validated,
-        &batch,
-        &tmp_dir,
+        &mut destination,
         &cancel,
         &from_name,
     )
@@ -280,7 +278,7 @@ pub(super) async fn handle_incoming(inner: Arc<Inner>, stream: TcpStream, peer_a
 
     match end {
         ReceiveEnd::Completed => {
-            remove_dir(&tmp_dir).await;
+            remove_dir(&destination.tmp_dir).await;
             let ack = Ack { ok: true, error: None };
             let _ = send_json_frame_timeout(&mut channel, FRAME_ACK, &ack, CONTROL_TIMEOUT).await;
             inner.finalize_transfer(&record_id, TransferStatus::Completed, None);
@@ -290,7 +288,7 @@ pub(super) async fn handle_incoming(inner: Arc<Inner>, stream: TcpStream, peer_a
                 send_cancel_best_effort(&mut channel).await;
                 drain(&mut channel).await;
             }
-            remove_dir(&batch).await;
+            destination.discard().await;
             inner.finalize_transfer(&record_id, TransferStatus::Cancelled, None);
         }
         ReceiveEnd::Failed(message) => {
@@ -303,10 +301,10 @@ pub(super) async fn handle_incoming(inner: Arc<Inner>, stream: TcpStream, peer_a
                 .with_transfer(&record_id, |record| record.files_done)
                 .unwrap_or(0);
             let message = if saved > 0 {
-                remove_dir(&tmp_dir).await;
+                remove_dir(&destination.tmp_dir).await;
                 format!("{message} {saved} of {files_count} files arrived intact and were kept.")
             } else {
-                remove_dir(&batch).await;
+                destination.discard().await;
                 inner.with_transfer(&record_id, |record| record.save_path = None);
                 message
             };
@@ -331,6 +329,18 @@ async fn remove_dir(path: &Path) {
     for delay in [0u64, 100, 300, 1000, 2000] {
         tokio::time::sleep(Duration::from_millis(delay)).await;
         match fs::remove_dir_all(path).await {
+            Ok(()) => return,
+            Err(error) if error.kind() == ErrorKind::NotFound => return,
+            Err(_) => {}
+        }
+    }
+}
+
+/// Delete a file, with the same patience as `remove_dir`.
+async fn remove_file(path: &Path) {
+    for delay in [0u64, 100, 300, 1000, 2000] {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        match fs::remove_file(path).await {
             Ok(()) => return,
             Err(error) if error.kind() == ErrorKind::NotFound => return,
             Err(_) => {}
@@ -385,8 +395,9 @@ fn withdraw_offer(inner: &Inner, offer_id: &str) {
     }
 }
 
-/// Pick a fresh per-transfer folder inside the configured download directory.
-async fn create_batch_dir(
+/// Open the sender's folder inside the configured download directory. Every
+/// transfer from the same laptop is saved there.
+async fn open_sender_folder(
     inner: &Inner,
     sender_name: &str,
     total_bytes: u64,
@@ -408,46 +419,73 @@ async fn create_batch_dir(
             ));
         }
     }
-    let stamp = crate::platform::local_stamp().unwrap_or_else(utc_stamp);
-    let stem = format!("{}-{stamp}", sanitize_folder_component(sender_name));
-    for attempt in 0..100u32 {
-        let name = if attempt == 0 {
-            stem.clone()
-        } else {
-            format!("{stem}-{}", attempt + 1)
-        };
-        let candidate = base.join(name);
-        match fs::create_dir(&candidate).await {
-            Ok(()) => return Ok(candidate),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(format!(
-                    "BeamDrop couldn't create a save folder inside \"{}\": {error}",
-                    base.display()
-                ))
-            }
-        }
-    }
-    Err("BeamDrop couldn't find an available folder name to save into.".to_string())
+    let folder = base.join(sanitize_folder_component(sender_name));
+    fs::create_dir_all(&folder).await.map_err(|error| {
+        format!(
+            "BeamDrop couldn't create the save folder \"{}\": {error}",
+            folder.display()
+        )
+    })?;
+    Ok(folder)
 }
 
-async fn prepare_batch(batch: &Path, tmp_dir: &Path, validated: &ValidatedOffer) -> Result<(), String> {
-    // Listed folders plus every file's parent, in case the sender left one out.
-    let mut seen: HashSet<&Path> = HashSet::new();
-    let folders: Vec<PathBuf> = validated
-        .dirs
-        .iter()
-        .map(PathBuf::as_path)
-        .chain(validated.files.iter().filter_map(|file| file.rel.parent()))
-        .filter(|dir| !dir.as_os_str().is_empty() && seen.insert(dir))
-        .map(Path::to_path_buf)
-        .collect();
-    let (batch, tmp_dir) = (batch.to_path_buf(), tmp_dir.to_path_buf());
-    tokio::task::spawn_blocking(move || {
-        std::fs::create_dir(&tmp_dir)
+/// Where one transfer is saved. The sender's folder is shared with earlier
+/// transfers, and possibly with others running right now, so this keeps track of
+/// what belongs to this transfer: nothing else is ever overwritten or deleted.
+struct Destination {
+    folder: PathBuf,
+    /// Partial downloads live in a random hidden subfolder so their names can
+    /// never collide with real files.
+    tmp_dir: PathBuf,
+    /// Top-level folders created for this transfer, by their lower-case name in
+    /// the offer. The name on disk differs if the original was taken.
+    roots: HashMap<String, PathBuf>,
+    /// Files saved directly in the sender's folder.
+    files: Vec<PathBuf>,
+}
+
+impl Destination {
+    fn new(folder: PathBuf) -> Self {
+        let tmp_dir = folder.join(format!(".beamdrop-{}", Uuid::new_v4().simple()));
+        Destination {
+            folder,
+            tmp_dir,
+            roots: HashMap::new(),
+            files: Vec::new(),
+        }
+    }
+
+    /// Create the temporary folder and every folder of the offer.
+    async fn prepare(mut self, validated: &ValidatedOffer) -> Result<Self, String> {
+        // Listed folders plus every file's parent, in case the sender left one out.
+        let mut seen: HashSet<&Path> = HashSet::new();
+        let dirs: Vec<PathBuf> = validated
+            .dirs
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(validated.files.iter().filter_map(|file| file.rel.parent()))
+            .filter(|dir| !dir.as_os_str().is_empty() && seen.insert(dir))
+            .map(Path::to_path_buf)
+            .collect();
+        let (destination, result) = tokio::task::spawn_blocking(move || {
+            let result = self.create_folders(&dirs);
+            (self, result)
+        })
+        .await
+        .map_err(|error| format!("BeamDrop couldn't prepare the save folder: {error}"))?;
+        if let Err(message) = result {
+            destination.discard().await;
+            return Err(message);
+        }
+        Ok(destination)
+    }
+
+    fn create_folders(&mut self, dirs: &[PathBuf]) -> Result<(), String> {
+        // Also recreates the sender's folder if a cancelled transfer just removed it.
+        std::fs::create_dir_all(&self.tmp_dir)
             .map_err(|error| format!("BeamDrop couldn't prepare the save folder: {error}"))?;
-        for dir in folders {
-            std::fs::create_dir_all(batch.join(&dir)).map_err(|error| {
+        for dir in dirs {
+            self.create_folder(dir).map_err(|error| {
                 format!(
                     "BeamDrop couldn't create the folder \"{}\": {error}",
                     dir.to_string_lossy().replace('\\', "/")
@@ -455,9 +493,102 @@ async fn prepare_batch(batch: &Path, tmp_dir: &Path, validated: &ValidatedOffer)
             })?;
         }
         Ok(())
-    })
-    .await
-    .map_err(|error| format!("BeamDrop couldn't prepare the save folder: {error}"))?
+    }
+
+    fn create_folder(&mut self, dir: &Path) -> std::io::Result<()> {
+        let (name, key) = root_of(dir);
+        if !self.roots.contains_key(&key) {
+            let root = claim_name(&self.folder, &name, true, |path| std::fs::create_dir(path))?;
+            self.roots.insert(key, root);
+        }
+        std::fs::create_dir_all(self.locate(dir))
+    }
+
+    /// Path on disk for something inside one of this transfer's folders.
+    fn locate(&self, rel: &Path) -> PathBuf {
+        match self.roots.get(&root_of(rel).1) {
+            Some(root) => root.join(rel.components().skip(1).collect::<PathBuf>()),
+            None => self.folder.join(rel),
+        }
+    }
+
+    /// Give a finished file its real name.
+    async fn save(&mut self, part: &Path, rel: &Path) -> std::io::Result<()> {
+        if rel.components().count() > 1 {
+            return move_into_place(part, &self.locate(rel)).await;
+        }
+        // An empty file claims the name first, because a rename alone would
+        // replace a file that is already there.
+        let (folder, name) = (self.folder.clone(), root_of(rel).0);
+        let path = tokio::task::spawn_blocking(move || {
+            claim_name(&folder, &name, false, |path| {
+                std::fs::File::create_new(path).map(drop)
+            })
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        if let Err(error) = move_into_place(part, &path).await {
+            let _ = fs::remove_file(&path).await;
+            return Err(error);
+        }
+        self.files.push(path);
+        Ok(())
+    }
+
+    /// Delete everything this transfer saved, and the sender's folder if that
+    /// leaves it empty.
+    async fn discard(&self) {
+        remove_dir(&self.tmp_dir).await;
+        for root in self.roots.values() {
+            remove_dir(root).await;
+        }
+        for file in &self.files {
+            remove_file(file).await;
+        }
+        // Fails, as intended, while anything else is in there.
+        let _ = fs::remove_dir(&self.folder).await;
+    }
+}
+
+/// The first component of an offered path, as sent and as a lookup key.
+fn root_of(rel: &Path) -> (String, String) {
+    let name = rel
+        .components()
+        .next()
+        .map(|part| part.as_os_str().to_string_lossy().to_string())
+        .unwrap_or_default();
+    let key = name.to_lowercase();
+    (name, key)
+}
+
+/// Create `name` in `folder`, or "name (2)", "name (3)", ... if it is taken.
+/// `create` must fail when the path already exists.
+fn claim_name(
+    folder: &Path,
+    name: &str,
+    is_dir: bool,
+    create: impl Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    let mut number = 1u32;
+    loop {
+        let path = if number == 1 {
+            folder.join(name)
+        } else {
+            folder.join(numbered_name(name, is_dir, number))
+        };
+        match create(&path) {
+            Ok(()) => return Ok(path),
+            // Windows can report a taken name as "access denied".
+            Err(error)
+                if number < 100_000
+                    && (error.kind() == ErrorKind::AlreadyExists
+                        || path.symlink_metadata().is_ok()) =>
+            {
+                number += 1
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn human_size(bytes: u64) -> String {
@@ -492,11 +623,11 @@ async fn receive_files(
     channel: &mut SecureChannel,
     offer: &Offer,
     validated: &ValidatedOffer,
-    batch: &Path,
-    tmp_dir: &Path,
+    destination: &mut Destination,
     cancel: &CancellationToken,
     peer_name: &str,
 ) -> ReceiveEnd {
+    let tmp_dir = destination.tmp_dir.clone();
     let mut file_index: usize = 0;
     let mut active: Option<ActiveFile> = None;
     let mut total_received: u64 = 0;
@@ -536,7 +667,7 @@ async fn receive_files(
                     );
                 };
                 if active.is_none() {
-                    match open_part_file(tmp_dir, file_index).await {
+                    match open_part_file(&tmp_dir, file_index).await {
                         Ok(file) => {
                             active = Some(ActiveFile {
                                 file,
@@ -573,7 +704,7 @@ async fn receive_files(
                 let display = &offer.files[file_index].path;
                 let current = match active.take() {
                     Some(current) => current,
-                    None => match open_part_file(tmp_dir, file_index).await {
+                    None => match open_part_file(&tmp_dir, file_index).await {
                         Ok(file) => ActiveFile {
                             file,
                             hasher: blake3::Hasher::new(),
@@ -613,8 +744,7 @@ async fn receive_files(
                 }
                 drop(file);
                 let part_path = tmp_dir.join(format!("{file_index}.part"));
-                let final_path = batch.join(&expected.rel);
-                if let Err(error) = move_into_place(&part_path, &final_path).await {
+                if let Err(error) = destination.save(&part_path, &expected.rel).await {
                     return ReceiveEnd::Failed(format!(
                         "Couldn't finish saving \"{display}\": {error}"
                     ));
@@ -664,41 +794,5 @@ async fn receive_files(
                 )
             }
         }
-    }
-}
-
-/// Format the current UTC time as `YYYYMMDD-HHMMSS` for batch folder names.
-fn utc_stamp() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0);
-    let days = seconds.div_euclid(86_400);
-    let daytime = seconds.rem_euclid(86_400);
-    let (hour, minute, second) = (daytime / 3600, (daytime % 3600) / 60, daytime % 60);
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let year_base = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month <= 2 { year_base + 1 } else { year_base };
-    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn timestamp_has_expected_shape() {
-        let stamp = utc_stamp();
-        assert_eq!(stamp.len(), 15);
-        assert_eq!(&stamp[8..9], "-");
-        assert!(stamp.chars().enumerate().all(|(i, c)| i == 8 || c.is_ascii_digit()));
     }
 }

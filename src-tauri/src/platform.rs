@@ -5,19 +5,6 @@ use std::path::Path;
 
 #[cfg(windows)]
 mod sys {
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct SystemTime {
-        pub year: u16,
-        pub month: u16,
-        pub day_of_week: u16,
-        pub day: u16,
-        pub hour: u16,
-        pub minute: u16,
-        pub second: u16,
-        pub milliseconds: u16,
-    }
-
     pub const ES_CONTINUOUS: u32 = 0x8000_0000;
     pub const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
 
@@ -29,7 +16,6 @@ mod sys {
             total: *mut u64,
             free: *mut u64,
         ) -> i32;
-        pub fn GetLocalTime(out: *mut SystemTime);
         pub fn SetThreadExecutionState(flags: u32) -> u32;
     }
 
@@ -64,23 +50,6 @@ pub fn free_space(path: &Path) -> Option<u64> {
 
 #[cfg(not(windows))]
 pub fn free_space(_path: &Path) -> Option<u64> {
-    None
-}
-
-/// Local wall-clock time as `YYYYMMDD-HHMMSS`, or `None` where unsupported.
-#[cfg(windows)]
-pub fn local_stamp() -> Option<String> {
-    let mut now = sys::SystemTime::default();
-    // SAFETY: `now` is a valid, writable SYSTEMTIME.
-    unsafe { sys::GetLocalTime(&mut now) };
-    Some(format!(
-        "{:04}{:02}{:02}-{:02}{:02}{:02}",
-        now.year, now.month, now.day, now.hour, now.minute, now.second
-    ))
-}
-
-#[cfg(not(windows))]
-pub fn local_stamp() -> Option<String> {
     None
 }
 
@@ -134,10 +103,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reports_free_space_and_local_time() {
+    fn reports_free_space() {
         assert!(free_space(&std::env::temp_dir()).unwrap() > 0);
         assert!(free_space(Path::new("Q:\\definitely\\missing")).is_none());
-        assert_eq!(local_stamp().unwrap().len(), 15);
         drop(KeepAwake::new());
     }
 }

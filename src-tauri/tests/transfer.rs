@@ -239,10 +239,7 @@ async fn manual_peer_round_trip_saves_folder_structure_and_verifies_checksums() 
         .unwrap()
         .to_string_lossy()
         .to_string();
-    assert!(
-        folder_name.starts_with("Alice Laptop-"),
-        "unexpected batch folder name: {folder_name}"
-    );
+    assert_eq!(folder_name, "Alice Laptop");
 
     // Every file arrived intact.
     assert_eq!(
@@ -431,7 +428,7 @@ async fn cancelling_on_the_receiver_mid_transfer_cleans_up_partial_files() {
     .await;
     assert!(cancelled.save_path.is_some());
     assert!(cancelled.error.is_none());
-    // The batch folder, including any partial files, was removed.
+    // The sender's folder had nothing else in it, so it was removed too.
     wait_until_dir_empty(&bob_dir, "receiver download folder to be cleaned up").await;
 
     // The sender learns that the receiver cancelled.
@@ -543,15 +540,17 @@ async fn automatic_discovery_finds_the_peer_and_transfer_uses_pinned_key() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn repeated_transfers_from_one_sender_get_separate_folders() {
-    let root = TestDir::new("unique-folders");
-    let alice_dir = root.path().join("alice-downloads");
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn transfers_from_one_laptop_share_a_folder_without_touching_each_other() {
+    let root = TestDir::new("shared-folder");
     let bob_dir = root.path().join("bob-downloads");
-    let file = root.path().join("note.txt");
-    std::fs::write(&file, b"one").unwrap();
+    let note = root.path().join("note.txt");
+    let docs = root.path().join("Docs");
+    let big = root.path().join("video.bin");
+    std::fs::create_dir_all(docs.join("sub")).unwrap();
+    std::fs::write(&big, pseudo_random(32 * 1024 * 1024, 5)).unwrap();
 
-    let alice = start("Alice", &alice_dir).await;
+    let alice = start("Alice", &root.path().join("alice-downloads")).await;
     let bob = start("Bob", &bob_dir).await;
     let peer_id = alice
         .add_manual_peer(&format!("127.0.0.1:{}", bob.snapshot().local.tcp_port))
@@ -559,42 +558,53 @@ async fn repeated_transfers_from_one_sender_get_separate_folders() {
         .peers[0]
         .id
         .clone();
+    let send = |paths: &[&Path]| {
+        let paths = paths.iter().map(|path| path.to_string_lossy().to_string()).collect();
+        let started = alice.send_files(&peer_id, paths).unwrap();
+        // Oldest first.
+        started.transfers.last().unwrap().id.clone()
+    };
+    let shared = bob_dir.join("Alice");
 
-    let mut saved_paths = Vec::new();
-    for _ in 0..2 {
-        let send_id = alice
-            .send_files(&peer_id, vec![file.to_string_lossy().to_string()])
-            .unwrap()
-            .transfers[0]
-            .id
-            .clone();
-        let offer_id = wait_for(&bob, "incoming offer", |snapshot| {
-            snapshot.offers.first().map(|offer| offer.id.clone())
+    for text in ["one", "two"] {
+        std::fs::write(&note, text).unwrap();
+        std::fs::write(docs.join("sub").join("page.txt"), text).unwrap();
+        let id = send(&[&note, &docs]);
+        wait_for(&bob, "offer", |s| s.offers.iter().any(|o| o.id == id).then_some(())).await;
+        bob.respond_offer(&id, true).unwrap();
+        let received = wait_for(&bob, "receiver completed", |s| {
+            find_transfer(s, &id).filter(|t| t.status == "completed").cloned()
         })
         .await;
-        bob.respond_offer(&offer_id, true).unwrap();
-        wait_for(&alice, "sender completed", |snapshot| {
-            find_transfer(snapshot, &send_id)
-                .filter(|transfer| transfer.status == "completed")
-                .map(|_| ())
-        })
-        .await;
-        let save_path = wait_for(&bob, "receiver completed", |snapshot| {
-            snapshot
-                .transfers
-                .iter()
-                .find(|transfer| transfer.status == "completed" && transfer.save_path.as_deref().map(|p| !saved_paths.iter().any(|saved| saved == p)).unwrap_or(false))
-                .and_then(|transfer| transfer.save_path.clone())
-        })
-        .await;
-        saved_paths.push(save_path);
+        assert_eq!(received.save_path.as_deref(), shared.to_str());
     }
 
-    assert_ne!(saved_paths[0], saved_paths[1]);
-    for path in &saved_paths {
-        assert_eq!(std::fs::read(Path::new(path).join("note.txt")).unwrap(), b"one");
+    // Cancelling removes what that transfer brought and nothing else.
+    let id = send(&[&note, &docs, &big]);
+    wait_for(&bob, "offer", |s| s.offers.iter().any(|o| o.id == id).then_some(())).await;
+    bob.respond_offer(&id, true).unwrap();
+    wait_for(&bob, "two files saved", |s| {
+        find_transfer(s, &id).filter(|t| t.files_done >= 2).map(|_| ())
+    })
+    .await;
+    assert!(shared.join("Docs (3)").is_dir());
+    bob.cancel_transfer(&id).unwrap();
+    wait_for(&bob, "receiver cancelled", |s| {
+        find_transfer(s, &id).filter(|t| t.status == "cancelled").map(|_| ())
+    })
+    .await;
+
+    assert_eq!(dir_entries(&bob_dir), vec!["Alice".to_string()]);
+    let mut entries = dir_entries(&shared);
+    entries.sort();
+    assert_eq!(entries, vec!["Docs", "Docs (2)", "note (2).txt", "note.txt"]);
+    for (file, text) in [("note.txt", "one"), ("note (2).txt", "two")] {
+        assert_eq!(std::fs::read_to_string(shared.join(file)).unwrap(), text);
     }
-    assert_eq!(dir_entries(&bob_dir).len(), 2);
+    for (folder, text) in [("Docs", "one"), ("Docs (2)", "two")] {
+        let page = shared.join(folder).join("sub").join("page.txt");
+        assert_eq!(std::fs::read_to_string(page).unwrap(), text);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
