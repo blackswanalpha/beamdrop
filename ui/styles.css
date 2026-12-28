@@ -127,7 +127,8 @@ input {
 @keyframes splash-give-up { to { visibility: hidden; } }
 
 /* ---------- Shell ---------- */
-.shell { display: grid; grid-template-columns: 320px minmax(0, 1fr); height: 100%; }
+/* The row is as high as the window, so the rail and the stage scroll inside it. */
+.shell { display: grid; grid-template: minmax(0, 1fr) / 320px minmax(0, 1fr); height: 100%; }
 
 .rail {
   display: flex; flex-direction: column; gap: 28px;
