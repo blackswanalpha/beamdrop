@@ -16,7 +16,7 @@
   const $ = (id) => document.getElementById(id);
 
   const ACTIVE = new Set(["preparing", "connecting", "waiting", "transferring"]);
-  const PLATFORM = { windows: "Windows", macos: "macOS", linux: "Linux" };
+  const PLATFORM = { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android" };
 
   const SPLASH_MS = 1200; // shortest time the splash is up, counted from page load
   const SPLASH_LEAVE_MS = 560; // a little over the .splash-half transition
@@ -672,6 +672,7 @@
     $("settings-name").value = shown.local.name;
     $("name-error").hidden = true;
     $("folder-error").hidden = true;
+    $("updates-error").hidden = true;
     renderSettings(shown.local);
     if (!$("settings").open) $("settings").showModal();
     if (focusName) $("settings-name").select();
@@ -704,13 +705,21 @@
     }
   }
 
+  /** Settings cover the messages at the bottom, so an error goes next to the control. */
+  async function updateSetting(change) {
+    const error = $("updates-error");
+    error.hidden = true;
+    try {
+      await change();
+    } catch (problem) {
+      setText(error, errorText(problem));
+      error.hidden = false;
+    }
+  }
+
   async function checkUpdate() {
     postponed = null;
-    try {
-      await invoke("check_update");
-    } catch (error) {
-      toast(errorText(error), "error");
-    }
+    await updateSetting(() => invoke("check_update"));
   }
 
   async function installUpdate() {
@@ -816,7 +825,7 @@
     $("update-install-btn").addEventListener("click", installUpdate);
     $("update-later-btn").addEventListener("click", () => { postponed = update.version; queueRender(); });
     $("settings-auto-update").addEventListener("change", async (event) => {
-      await attempt("set_check_updates", { enabled: event.target.checked });
+      await updateSetting(() => call("set_check_updates", { enabled: event.target.checked }));
       queueRender();
     });
     $("clear-finished-btn").addEventListener("click", () => attempt("clear_finished"));

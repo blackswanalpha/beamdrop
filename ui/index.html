@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light" />
     <title>BeamDrop</title>
+    <link rel="preload" href="fonts/IBMPlexSans-Regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="fonts/IBMPlexSans-SemiBold.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
@@ -211,6 +213,7 @@
             <output class="path" id="settings-update"></output>
             <button class="btn" id="check-update-btn" type="button">Check now</button>
           </div>
+          <p class="field-error" id="updates-error" role="alert" hidden></p>
           <label class="check"><input id="settings-auto-update" type="checkbox" /> Check for new versions automatically</label>
           <p class="hint">Asks GitHub for the latest version number. Your files and laptop name are never sent.</p>
         </section>
