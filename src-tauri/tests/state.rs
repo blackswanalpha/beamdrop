@@ -6,7 +6,7 @@ use beamdrop_lib::engine::{Engine, EngineOptions, Snapshot, TransferView};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 struct TestDir(PathBuf);
