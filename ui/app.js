@@ -236,7 +236,8 @@
     if (document.title !== title) document.title = title;
 
     setText($("local-name"), local.name);
-    setText($("local-address"), local.directAddress);
+    setText($("local-address"), reachableAt(local));
+    $("copy-address-btn").disabled = !local.addresses.length;
     showBanner(state.warning);
     renderUpdate(offers.length + live.length > 0);
 
@@ -255,6 +256,9 @@
     $("history").hidden = done.length === 0;
     if ($("settings").open) renderSettings(local);
   }
+
+  /** Without a network the engine reports 127.0.0.1, which is of no use on another device. */
+  const reachableAt = (local) => (local.addresses.length ? local.directAddress : "No network");
 
   function showBanner(message) {
     setText($("banner").querySelector("span"), message || "");
@@ -525,7 +529,7 @@
 
   function renderSettings(local) {
     setText($("settings-download-dir"), local.downloadDir);
-    setText($("info-address"), local.directAddress);
+    setText($("info-address"), reachableAt(local));
     const others = local.addresses.filter((ip) => !local.directAddress.startsWith(`${ip}:`));
     $("info-others-row").hidden = others.length === 0;
     setText($("info-others"), others.map((ip) => `${ip}:${local.tcpPort}`).join(", "));
