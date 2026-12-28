@@ -208,7 +208,8 @@
   // ---------- focus ----------
   /** Focus is lost when its card is moved or removed, or its button is disabled for
    * a while. Put it back, or on the card that comes next. That is the card and not
-   * a button in it, so that Enter pressed twice can't answer or cancel anything else. */
+   * a button in it, so that Enter pressed twice can't answer or cancel anything else.
+   * After the last card it goes to the part of the window that the card was in. */
   function keepFocus(change) {
     const card = focused && focused.closest("[data-id]");
     const list = card && card.parentElement;
@@ -217,8 +218,7 @@
     if (!list || document.activeElement !== document.body) return;
     const next = card.isConnected ? focused
       : document.querySelector(`[data-id="${CSS.escape(card.dataset.id)}"]`)
-        || list.children[index] || list.lastElementChild;
-    if (!next) return;
+        || list.children[index] || list.lastElementChild || list.closest(".nearby, .stage");
     if (next !== focused) next.tabIndex = -1;
     next.focus({ preventScroll: !focusRing });
   }

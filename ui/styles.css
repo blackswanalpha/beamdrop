@@ -158,6 +158,7 @@ input {
 .me button:disabled .icon { display: none; }
 
 .nearby { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.nearby:focus-visible, .stage:focus-visible { outline: none; }
 .nearby h2 { margin-bottom: 12px; font: 600 15px/1.3 var(--text); }
 .peers { overflow-y: auto; display: grid; gap: 8px; align-content: start; scrollbar-width: thin; scrollbar-color: var(--rail-line) transparent; }
 .peers:empty { display: none; }
