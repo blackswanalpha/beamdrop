@@ -811,6 +811,8 @@
       queueRender();
     });
     $("clear-finished-btn").addEventListener("click", () => attempt("clear_finished"));
+    // Finished rows get their date once the day is over, even if nothing else happens.
+    setInterval(queueRender, 60 * 1000);
   }
 
   /** Part the splash once the app behind it is ready, but never mid-entrance. */
