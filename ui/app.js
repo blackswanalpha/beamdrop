@@ -41,6 +41,9 @@
   const number = (value) => Number(value || 0).toLocaleString();
   const files = (count) => `${number(count)} ${count === 1 ? "file" : "files"}`;
 
+  /** What arrived. An offer may hold nothing but empty folders. */
+  const delivered = (t) => (t.filesDone ? files(t.filesDone) : t.filesCount ? "No files" : "Empty folders");
+
   function bytes(value) {
     let n = Number(value) || 0;
     if (n < 1024) return `${Math.round(n)} B`;
@@ -156,9 +159,9 @@
       if (!ACTIVE.has(t.status)) cancelling.delete(t.id);
       if (first || !before || before === t.status) continue;
       if (t.status === "completed" && t.direction === "receive") {
-        toast(`${files(t.filesDone)} from ${t.peerName} saved.`, "", ["Open folder", () => openPath(t.savePath)]);
+        toast(`${delivered(t)} from ${t.peerName} saved.`, "", ["Open folder", () => openPath(t.savePath)]);
       } else if (t.status === "completed") {
-        toast(`${t.peerName} received ${files(t.filesDone)}.`);
+        toast(`${t.peerName} received ${delivered(t).toLowerCase()}.`);
       } else if (t.status === "failed") {
         toast(t.direction === "send" ? `Sending to ${t.peerName} failed.` : `Receiving from ${t.peerName} failed.`, "error");
       }
@@ -371,7 +374,10 @@
   function patchOffer(node, p, offer) {
     const busy = busyOffers.has(offer.id);
     setText(p.title, `${offer.fromName} wants to send`);
-    setText(p.total, `${files(offer.filesCount)}, ${bytes(offer.totalBytes)}`);
+    setText(p.total, offer.filesCount || !offer.dirsCount
+      ? `${files(offer.filesCount)}, ${bytes(offer.totalBytes)}`
+      : `${number(offer.dirsCount)} empty ${offer.dirsCount === 1 ? "folder" : "folders"}`);
+    p.files.hidden = !offer.filesCount;
     if (p.files.dataset.key !== offer.id) {
       p.files.dataset.key = offer.id;
       p.files.replaceChildren(...offerFiles(offer));
@@ -464,17 +470,16 @@
     if (t.status === "cancelled") return [`${action} was cancelled`, "#i-stop"];
     // Also the outcome of an offer that nobody answered in time.
     if (t.status === "declined") return [`${t.peerName} didn't accept your files`, "#i-stop"];
-    const count = t.filesDone ? files(t.filesDone) : "No files";
     return sending
-      ? [`${count} sent to ${t.peerName}`, "#i-up"]
-      : [`${count} received from ${t.peerName}`, "#i-down"];
+      ? [`${delivered(t)} sent to ${t.peerName}`, "#i-up"]
+      : [`${delivered(t)} received from ${t.peerName}`, "#i-down"];
   }
 
   function patchRow(node, p, t) {
     const sending = t.direction === "send";
     const done = t.status === "completed";
     const [title, icon] = outcome(t);
-    setClass(node, done && !t.filesDone ? "row" : `row ${t.status}`);
+    setClass(node, done && t.filesCount && !t.filesDone ? "row" : `row ${t.status}`);
     setAttr(p.icon, "href", icon);
     setText(p.title, title);
 
