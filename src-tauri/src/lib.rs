@@ -154,10 +154,13 @@ pub(crate) fn open_folder(target: &Path) -> Result<(), String> {
         cmd
     };
 
-    command
+    let mut child = command
         .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Couldn't open the folder: {error}"))
+        .map_err(|error| format!("Couldn't open the folder: {error}"))?;
+    // Unix keeps a finished program in the process list until someone asks for
+    // its result.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Bring the window back from behind other windows or the taskbar.

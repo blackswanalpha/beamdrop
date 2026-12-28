@@ -118,16 +118,26 @@ pub struct ValidatedOffer {
     pub total_bytes: u64,
 }
 
-/// Normalize a user-facing device name (used for local settings and remote offers).
-pub fn normalize_device_name(raw: &str) -> Result<String, String> {
-    let without_controls: String = raw
+/// Characters that change how the text around them is shown without being
+/// visible themselves. They could make one name look like another.
+fn is_deceptive(ch: char) -> bool {
+    matches!(ch, '\u{061C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// A name on one line, without control characters, hidden characters or
+/// repeated spaces. Empty if nothing visible is left.
+pub fn clean_name(raw: &str) -> String {
+    let visible: String = raw
         .chars()
+        .filter(|ch| !is_deceptive(*ch))
         .map(|ch| if ch.is_control() { ' ' } else { ch })
         .collect();
-    let name = without_controls
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    visible.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Normalize a user-facing device name (used for local settings and remote offers).
+pub fn normalize_device_name(raw: &str) -> Result<String, String> {
+    let name = clean_name(raw);
     if name.is_empty() {
         return Err("Enter a name for this laptop.".to_string());
     }

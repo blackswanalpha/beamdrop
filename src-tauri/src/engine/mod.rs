@@ -34,6 +34,8 @@ const DISCOVERY_INTERVAL: Duration = Duration::from_secs(2);
 /// Announcements are UDP and get lost on a Wi-Fi link that a bulk transfer is
 /// saturating, so a laptop stays listed through several missed ones.
 const PEER_TTL: Duration = Duration::from_secs(16);
+/// Laptops listed at once. Anyone on the network can announce made-up ones.
+const MAX_PEERS: usize = 256;
 const TICK_INTERVAL: Duration = Duration::from_millis(400);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -738,6 +740,12 @@ impl Engine {
 
         let mut tasks: Vec<JoinHandle<()>> = Vec::new();
 
+        {
+            let downloads = options.settings.download_dir.clone();
+            let started = SystemTime::now();
+            tokio::task::spawn_blocking(move || receiver::remove_leftovers(&downloads, started));
+        }
+
         // Accept loop for encrypted incoming connections.
         {
             let inner = inner.clone();
@@ -1144,8 +1152,10 @@ struct NetworkInfo {
 fn scan_network() -> NetworkInfo {
     let mut addresses: Vec<Ipv4Addr> = Vec::new();
     let mut broadcasts: Vec<Ipv4Addr> = Vec::new();
+    let mut on_card: HashSet<Ipv4Addr> = HashSet::new();
     if let Ok(interfaces) = if_addrs::get_if_addrs() {
         for interface in interfaces {
+            let real = is_network_card(&interface.name, interface.is_p2p);
             let IfAddr::V4(v4) = interface.addr else {
                 continue;
             };
@@ -1155,6 +1165,9 @@ fn scan_network() -> NetworkInfo {
             }
             if !addresses.contains(&ip) {
                 addresses.push(ip);
+            }
+            if real {
+                on_card.insert(ip);
             }
             if let Some(broadcast) = v4.broadcast {
                 if !broadcast.is_unspecified()
@@ -1167,15 +1180,38 @@ fn scan_network() -> NetworkInfo {
             }
         }
     }
-    // The address other laptops can reach is the one Windows itself uses for the
-    // network. Virtual adapters (WSL, Hyper-V, VirtualBox) are private too and
-    // would otherwise be shown as this laptop's direct address.
+    // The address other laptops can reach belongs to a real network card, and is
+    // the one the system itself uses for the network. Virtual adapters (Docker,
+    // WSL, Hyper-V, VirtualBox) are private too, and a VPN takes over the default
+    // route; either would otherwise be shown as this laptop's direct address.
     let routed = default_route_address();
-    addresses.sort_by_key(|ip| (Some(*ip) != routed, !ip.is_private(), ip.octets()));
+    addresses.sort_by_key(|ip| {
+        (!on_card.contains(ip), Some(*ip) != routed, !ip.is_private(), ip.octets())
+    });
     NetworkInfo {
         addresses,
         broadcasts,
     }
+}
+
+/// Whether a network interface is Wi-Fi or a cable rather than a VPN, a bridge or
+/// a container network.
+#[cfg(target_os = "linux")]
+fn is_network_card(name: &str, _is_p2p: bool) -> bool {
+    // Only hardware has a device behind it.
+    std::path::Path::new("/sys/class/net").join(name).join("device").exists()
+}
+
+#[cfg(target_os = "android")]
+fn is_network_card(name: &str, _is_p2p: bool) -> bool {
+    // Apps can't look into /sys here. Mobile data is hardware too, but no other
+    // device can be reached through it.
+    ["wlan", "swlan", "ap", "eth", "usb", "rndis"].iter().any(|kind| name.starts_with(kind))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn is_network_card(_name: &str, is_p2p: bool) -> bool {
+    !is_p2p
 }
 
 /// Local address of the default route. Connecting a UDP socket only looks up the
@@ -1322,23 +1358,26 @@ async fn discovery_recv_loop(inner: Arc<Inner>, udp: Arc<UdpSocket>) {
                 {
                     let mut peers = inner.peers.lock().unwrap_or_else(|e| e.into_inner());
                     let now = Instant::now();
+                    let full = peers.len() >= MAX_PEERS;
                     match peers.get_mut(&announce.id) {
+                        // A laptop keeps its key for as long as it keeps its ID,
+                        // so this is someone else posing as it.
+                        Some(existing) if existing.public_key.as_deref() != Some(public_key.as_slice()) => {}
                         Some(existing) => {
                             if existing.address != IpAddr::V4(source_ip)
                                 || existing.port != announce.port
                                 || existing.name != announce.name
                                 || existing.platform != announce.platform
-                                || existing.public_key.as_deref() != Some(public_key.as_slice())
                             {
                                 changed = true;
                                 existing.address = IpAddr::V4(source_ip);
                                 existing.port = announce.port;
                                 existing.name = announce.name;
                                 existing.platform = announce.platform;
-                                existing.public_key = Some(public_key);
                             }
                             existing.last_seen = now;
                         }
+                        None if full => {}
                         None => {
                             peers.insert(
                                 announce.id.clone(),

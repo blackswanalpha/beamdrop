@@ -38,7 +38,8 @@ impl Settings {
         };
         settings.device_name = normalize_device_name(&settings.device_name)
             .unwrap_or_else(|_| default_device_name());
-        if settings.download_dir.as_os_str().is_empty() {
+        // A relative folder would depend on where BeamDrop was started from.
+        if !settings.download_dir.is_absolute() {
             settings.download_dir = default_download_dir();
         }
         settings
@@ -51,7 +52,12 @@ impl Settings {
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Could not encode settings: {e}"))?;
-        fs::write(path, json).map_err(|e| format!("Could not save settings: {e}"))
+        // Replace the file in one step: a crash or a full disk halfway through
+        // must not cost the settings that were already there.
+        let new = path.with_extension("json.new");
+        fs::write(&new, json)
+            .and_then(|()| fs::rename(&new, path))
+            .map_err(|e| format!("Could not save settings: {e}"))
     }
 }
 

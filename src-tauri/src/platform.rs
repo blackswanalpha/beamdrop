@@ -48,7 +48,20 @@ pub fn free_space(path: &Path) -> Option<u64> {
     (ok != 0).then_some(available)
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub fn free_space(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: an all-zero `statvfs` is a valid value to be overwritten.
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is NUL-terminated and both pointers outlive the call.
+    let ok = unsafe { libc::statvfs(path.as_ptr(), &mut stats) } == 0;
+    // The field widths differ between Unix systems.
+    #[allow(clippy::unnecessary_cast)]
+    ok.then(|| (stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn free_space(_path: &Path) -> Option<u64> {
     None
 }
@@ -98,14 +111,14 @@ impl Default for KeepAwake {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn reports_free_space() {
         assert!(free_space(&std::env::temp_dir()).unwrap() > 0);
-        assert!(free_space(Path::new("Q:\\definitely\\missing")).is_none());
+        assert!(free_space(&std::env::temp_dir().join("definitely/missing")).is_none());
         drop(KeepAwake::new());
     }
 }

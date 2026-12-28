@@ -6,9 +6,10 @@ use super::*;
 use crate::crypto::{SecureChannel, SecurityError};
 use crate::protocol::*;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::borrow::Cow;
+use std::path::{Component, Path, PathBuf};
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::fs::{self, File, OpenOptions};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -16,6 +17,8 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 const OFFER_PREVIEW_FILES: usize = 50;
+/// Start of the name of a transfer's temporary folder. A random ID follows.
+const TMP_PREFIX: &str = ".beamdrop-";
 
 pub(super) async fn handle_incoming(inner: Arc<Inner>, stream: TcpStream, peer_addr: SocketAddr) {
     let _ = stream.set_nodelay(true);
@@ -446,7 +449,7 @@ struct Destination {
 
 impl Destination {
     fn new(folder: PathBuf) -> Self {
-        let tmp_dir = folder.join(format!(".beamdrop-{}", Uuid::new_v4().simple()));
+        let tmp_dir = folder.join(format!("{TMP_PREFIX}{}", Uuid::new_v4().simple()));
         Destination {
             folder,
             tmp_dir,
@@ -506,9 +509,10 @@ impl Destination {
 
     /// Path on disk for something inside one of this transfer's folders.
     fn locate(&self, rel: &Path) -> PathBuf {
+        let name = |part: Component| disk_name(&part.as_os_str().to_string_lossy()).into_owned();
         match self.roots.get(&root_of(rel).1) {
-            Some(root) => root.join(rel.components().skip(1).collect::<PathBuf>()),
-            None => self.folder.join(rel),
+            Some(root) => root.join(rel.components().skip(1).map(name).collect::<PathBuf>()),
+            None => self.folder.join(rel.components().map(name).collect::<PathBuf>()),
         }
     }
 
@@ -561,6 +565,54 @@ fn root_of(rel: &Path) -> (String, String) {
     (name, key)
 }
 
+/// The name under which `name` is stored on this computer. Windows allows 255
+/// UTF-16 units, which is up to 765 bytes, while Linux and Android stop at 255
+/// bytes. A shortened name keeps its extension and gets part of its checksum, so
+/// that two long names which start alike stay different.
+fn disk_name(name: &str) -> Cow<'_, str> {
+    const MAX_BYTES: usize = 255;
+    if name.len() <= MAX_BYTES || !cfg!(any(target_os = "linux", target_os = "android")) {
+        return name.into();
+    }
+    let extension = match name.rfind('.') {
+        Some(dot) if dot > 0 && name.len() - dot <= 32 => &name[dot..],
+        _ => "",
+    };
+    let mark = format!("~{}", &blake3::hash(name.as_bytes()).to_hex()[..8]);
+    let mut end = MAX_BYTES - mark.len() - extension.len();
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{mark}{extension}", &name[..end]).into()
+}
+
+/// Delete the temporary folders of transfers that a crash or a power cut ended
+/// before `started`. Finished files are never inside them.
+pub(super) fn remove_leftovers(downloads: &Path, started: SystemTime) {
+    let folders = |path: &Path| {
+        std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .collect::<Vec<_>>()
+    };
+    for sender in folders(downloads) {
+        for folder in folders(&sender.path()) {
+            let ours = folder
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix(TMP_PREFIX))
+                .is_some_and(|id| id.len() == 32 && Uuid::parse_str(id).is_ok());
+            // Some disks store times in steps of two seconds.
+            let before = |time: SystemTime| time + Duration::from_secs(10) < started;
+            if ours && folder.metadata().and_then(|data| data.modified()).is_ok_and(before) {
+                let _ = std::fs::remove_dir_all(folder.path());
+            }
+        }
+    }
+}
+
 /// Create `name` in `folder`, or "name (2)", "name (3)", ... if it is taken.
 /// `create` must fail when the path already exists.
 fn claim_name(
@@ -572,9 +624,9 @@ fn claim_name(
     let mut number = 1u32;
     loop {
         let path = if number == 1 {
-            folder.join(name)
+            folder.join(&*disk_name(name))
         } else {
-            folder.join(numbered_name(name, is_dir, number))
+            folder.join(&*disk_name(&numbered_name(name, is_dir, number)))
         };
         match create(&path) {
             Ok(()) => return Ok(path),

@@ -482,6 +482,8 @@ fn situations() -> Vec<(String, Case)> {
         let sender = root.join("in").join("Alice");
         let leftover = format!(".beamdrop-{}", uuid::Uuid::new_v4().simple());
         write(&sender.join(&leftover).join("0.part"), b"half a file");
+        let yesterday = std::time::SystemTime::now() - Duration::from_secs(86_400);
+        std::fs::File::open(sender.join(&leftover)).unwrap().set_modified(yesterday).unwrap();
         write(&sender.join(".beamdrop-notes").join("mine"), b"mine");
         write(&sender.join("kept"), b"kept");
         let bob = Node::start("Bob", root.join("in")).await;
