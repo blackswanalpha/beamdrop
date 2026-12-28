@@ -70,12 +70,19 @@
   const fileName = (path) => String(path || "").split("/").pop();
   const errorText = (error) => (typeof error === "string" ? error : (error && error.message) || "Something went wrong.");
 
+  /** Text to show, without the characters that reverse the letters after them.
+   * They make "exe.gpj" read as "jpg.exe", and names come from other devices.
+   * Everything written to the page goes through this. Commands get the real name. */
+  const plain = (text) => String(text).replace(/[\u202A-\u202E\u2066-\u2069]/g, "");
+
   // ---------- patching the page ----------
   function setText(node, value) {
-    if (node.textContent !== value) node.textContent = value;
+    const text = plain(value);
+    if (node.textContent !== text) node.textContent = text;
   }
   function setAttr(node, name, value) {
-    if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+    const text = plain(value);
+    if (node.getAttribute(name) !== text) node.setAttribute(name, text);
   }
   function setClass(node, value) {
     if (node.className !== value) node.className = value;
@@ -108,7 +115,7 @@
       const li = document.createElement("li");
       cells.forEach((cell) => {
         const span = document.createElement("span");
-        span.textContent = cell;
+        span.textContent = plain(cell);
         li.append(span);
       });
       return li;
@@ -168,7 +175,7 @@
     const done = transfers.filter((t) => !ACTIVE.has(t.status)).sort((a, b) => b.finishedAt - a.finishedAt);
 
     const title = offers.length
-      ? `${offers[0].fromName} wants to send files – BeamDrop`
+      ? `${plain(offers[0].fromName)} wants to send files – BeamDrop`
       : live.length === 1 && live[0].status === "transferring" ? `${percent(live[0])}% – BeamDrop` : "BeamDrop";
     if (document.title !== title) document.title = title;
 
@@ -253,12 +260,13 @@
   function element(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
+    if (text !== undefined) node.textContent = plain(text);
     return node;
   }
 
   /** The type badge for a file, and its name split so that only the start is shortened. */
   function fileLabel(name) {
+    name = plain(name);
     const dot = name.lastIndexOf(".");
     const ext = dot > 0 && name.length - dot <= 6 ? name.slice(dot + 1) : "";
     const kind = KINDS[ext.toLowerCase()];
@@ -278,7 +286,7 @@
     const parts = fileLabel(name);
     li.append(element("span", parts.className, parts.type));
     const label = element("span", "name");
-    label.title = name;
+    label.title = plain(name);
     label.append(element("span", "", parts.start), element("span", "", parts.end));
     li.append(label, element("span", "size", bytes(size)));
     return li;
@@ -468,7 +476,7 @@
     const node = document.createElement("div");
     node.className = `toast ${kind}`;
     const span = document.createElement("span");
-    span.textContent = text;
+    span.textContent = plain(text);
     node.append(span);
     if (action) {
       const button = document.createElement("button");
@@ -552,7 +560,7 @@
       await call("add_manual_peer", { address: input.value.trim() });
       input.value = "";
     } catch (problem) {
-      error.textContent = errorText(problem);
+      setText(error, errorText(problem));
       error.hidden = false;
       input.focus();
     }
@@ -586,7 +594,7 @@
       $("settings-name").value = snapshot.local.name;
       toast("Laptop name saved.");
     } catch (problem) {
-      error.textContent = errorText(problem);
+      setText(error, errorText(problem));
       error.hidden = false;
     }
   }
@@ -635,9 +643,9 @@
     const peers = shown ? shown.peers : [];
     const peer = peers.find((item) => item.id === target);
     $("drop").hidden = !active;
-    $("drop-title").textContent = peer
+    setText($("drop-title"), peer
       ? `Drop to send to ${peer.name}`
-      : peers.length ? "Drop onto a laptop on the left" : "No laptop nearby to send to";
+      : peers.length ? "Drop onto a laptop on the left" : "No laptop nearby to send to");
     queueRender();
   }
 
