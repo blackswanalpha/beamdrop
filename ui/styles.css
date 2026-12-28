@@ -89,7 +89,7 @@ input {
   background: var(--stage); user-select: text;
 }
 .field-row { display: flex; gap: 8px; }
-.field-error { margin-top: 8px; font-size: 13px; color: var(--bad); }
+.field-error { margin-top: 8px; font-size: 13px; color: var(--bad); overflow-wrap: anywhere; }
 
 /* ---------- Splash ----------
    The arrows meet along the middle of the window. To leave, each half of the

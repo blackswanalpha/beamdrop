@@ -662,6 +662,7 @@
     if (!shown) return;
     $("settings-name").value = shown.local.name;
     $("name-error").hidden = true;
+    $("folder-error").hidden = true;
     renderSettings(shown.local);
     if (!$("settings").open) $("settings").showModal();
     if (focusName) $("settings-name").select();
@@ -681,11 +682,16 @@
   }
 
   async function changeFolder() {
+    const error = $("folder-error");
+    error.hidden = true;
     try {
       const path = await tauri.dialog.open({ title: "Choose where received files are saved", directory: true });
       if (path) await call("set_download_dir", { path });
-    } catch (error) {
-      toast(errorText(error), "error");
+    } catch (problem) {
+      setText(error, errorText(problem));
+      error.hidden = false;
+      // An offer has this button too, and the dialog would cover a message.
+      if (!$("settings").open) toast(errorText(problem), "error");
     }
   }
 
