@@ -232,23 +232,29 @@ input {
 .skipping ul { max-height: 140px; margin-top: 6px; overflow-y: auto; color: var(--muted); overflow-wrap: anywhere; user-select: text; }
 .skipping li { padding: 3px 0; }
 
-/* Finished */
-.history header { display: flex; align-items: center; justify-content: space-between; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
-.history h2 { font: 600 18px/1.3 var(--display); }
-.row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto auto; gap: 4px 16px; align-items: start; padding: 16px 0; border-bottom: 1px solid var(--line); }
-.row .dir { margin-top: 2px; color: var(--muted); }
-.row-main strong { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row-meta { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.row-note { margin-top: 6px; font-size: 14px; max-width: 70ch; overflow-wrap: anywhere; user-select: text; }
+/* Finished. The outcome is the headline; icon colour only repeats what it says. */
+.history header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.history h2 { font: 600 18px/1.35 var(--display); }
+.history .btn.quiet { margin-right: -14px; }
+#rows { border: 1px solid var(--line); border-radius: 12px; }
+.row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 0 16px; align-items: start; padding: 18px 16px 18px 28px; }
+.row + .row { border-top: 1px solid var(--line); }
+.row .mark { width: 20px; height: 20px; margin-top: 2px; color: var(--muted); }
+.row.completed .mark { color: var(--good); }
+.row.failed .mark { color: var(--bad); }
+.row h3 { margin: 0; font: 600 16px/1.5 var(--text); overflow-wrap: anywhere; }
+.row-meta { display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.row-meta span:empty { display: none; }
+.row-note { margin-top: 6px; font-size: 14px; max-width: 64ch; overflow-wrap: anywhere; user-select: text; }
 .row-note:empty { display: none; }
+.row-saved { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; font-size: 14px; overflow-wrap: anywhere; user-select: text; }
+.row-saved .icon { width: 16px; height: 16px; margin-top: 2px; color: var(--beam); }
 .row details { margin-top: 6px; font-size: 14px; }
-.row summary { color: var(--warn); cursor: pointer; }
+.row summary { width: fit-content; color: var(--warn); cursor: pointer; }
 .row details ul { max-height: 180px; overflow-y: auto; margin-top: 6px; color: var(--muted); user-select: text; overflow-wrap: anywhere; }
 .row details li { padding: 3px 0; }
-.status { min-width: 84px; font-size: 14px; font-weight: 600; text-align: right; color: var(--muted); }
-.row.completed .status { color: var(--good); }
-.row.failed .status { color: var(--bad); }
-.row-actions { display: flex; gap: 4px; margin-top: -6px; }
+.row-actions { display: flex; align-items: center; gap: 4px; margin-top: -4px; }
+.row-actions .btn { min-width: 116px; }
 
 /* ---------- Settings ---------- */
 dialog {
@@ -296,6 +302,7 @@ dialog .check { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; 
   .live header { padding: 20px 24px 16px; gap: 16px; }
   .live header .btn { min-width: 100px; }
   .live-body, .skipping { padding-inline: 24px; }
+  .row { padding-left: 24px; }
 }
 @media (max-height: 720px) {
   .rail { gap: 20px; padding-block: 18px 16px; }
