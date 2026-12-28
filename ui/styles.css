@@ -194,7 +194,7 @@ input {
 .idle { margin: auto; padding-block: 16px; width: min(640px, 100%); }
 .idle.small { margin: 0; width: 100%; padding: 0; }
 .idle.small .scene { display: none; }
-.idle h2 { font: 650 36px/1.1 var(--display); letter-spacing: -.025em; text-wrap: balance; }
+.idle h2 { font: 650 36px/1.1 var(--display); letter-spacing: -.025em; text-wrap: balance; overflow-wrap: anywhere; }
 .idle.small h2 { font-size: 28px; }
 .idle p { margin-top: 12px; max-width: 54ch; font-size: 16px; color: var(--muted); }
 .idle.small p { margin-top: 6px; }
@@ -322,7 +322,7 @@ dialog .check { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; 
 .toast button { flex: none; padding: 4px 0; border: 0; background: none; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 
 .drop { position: fixed; inset: 0 0 0 320px; z-index: 4; display: grid; place-items: center; padding: 40px; background: var(--beam); color: #fff; pointer-events: none; text-align: center; }
-.drop strong { font: 650 36px/1.15 var(--display); letter-spacing: -.025em; max-width: 18ch; }
+.drop strong { font: 650 36px/1.15 var(--display); letter-spacing: -.025em; max-width: 18ch; overflow-wrap: anywhere; }
 
 @keyframes breathe { 50% { opacity: .3; } }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
