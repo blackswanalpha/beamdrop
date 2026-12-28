@@ -745,7 +745,11 @@
         const peerId = dropTarget(payload.position);
         showDrag(false);
         if (peerId && payload.paths.length) attempt("send_files", { peerId, paths: payload.paths });
-        else if (!peerId) toast("Drop files onto a laptop on the left to choose who gets them.");
+        else if (!peerId) {
+          toast(shown && shown.peers.length
+            ? "Drop files onto a laptop on the left to choose who gets them."
+            : "There is no device nearby to send to. Open BeamDrop on the other device first.");
+        }
       } else {
         showDrag(false);
       }
