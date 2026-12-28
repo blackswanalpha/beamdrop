@@ -217,19 +217,26 @@ input {
 .idle h2 { font: var(--title); overflow-wrap: anywhere; }
 .idle p { margin-top: 8px; max-width: 60ch; color: var(--muted); }
 .scene { display: block; overflow: visible; width: 100%; margin-bottom: 40px; }
-.scene .ground { fill: var(--panel); }
-.scene .shell-a { fill: #2b3340; }
-.scene .screen { fill: #2450f0; }
-.scene .base { fill: #aab2bd; }
-.scene .glyph { fill: none; stroke: #fff; stroke-width: 9; stroke-linecap: round; stroke-linejoin: round; }
-.scene .path { fill: none; stroke: var(--line); stroke-width: 2; stroke-dasharray: 2 8; stroke-linecap: round; }
-.scene .doc { offset-path: path("M222 62C270 8 370 8 418 62"); offset-rotate: 0deg; offset-anchor: 18px 23px; }
-.scene .doc path { fill: #fff; stroke: #2b3340; stroke-width: 2; stroke-linejoin: round; }
-.scene .doc .fold { fill: #c9d4ff; }
-.scene .doc .ink { fill: none; stroke: #8d97a5; stroke-linecap: round; }
-.scene .d1 { offset-distance: 14%; }
-.scene .d2 { offset-distance: 50%; }
-.scene .d3 { offset-distance: 86%; }
+.scene .ground { stroke: var(--line); stroke-width: 2; stroke-linecap: round; }
+.scene .case { fill: #1d2430; }
+.scene .screen { fill: var(--beam); }
+.scene .base { fill: #c3cad4; }
+.scene .lip { fill: #97a1af; }
+.scene .gap { fill: var(--stage); }
+.scene .sky { fill: #d5deff; }
+.scene .sun { fill: #fff; }
+.scene .far { fill: #7f9bfa; }
+.scene .near { fill: var(--beam); }
+.scene .badge { fill: #fff; }
+.scene .tile { fill: #4b70f5; }
+.scene :is(.slot, .arc, .tip, .mark, .sign, .file use) { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.scene .slot { stroke: #7f9bfa; stroke-width: 1.5; stroke-dasharray: 3 4; }
+.scene .arc { stroke: #7f9bfa; stroke-width: 2.5; stroke-dasharray: .1 8; }
+.scene .tip { stroke: #7f9bfa; stroke-width: 2.5; }
+.scene .mark { stroke: #fff; stroke-width: 1.8; }
+.scene .sign { stroke: var(--beam); stroke-width: 2.6; }
+.scene .file rect { fill: #e4eaff; stroke: var(--stage); stroke-width: 6; paint-order: stroke; }
+.scene .file use { stroke: var(--beam); stroke-width: 1.8; }
 
 /* Someone wants to send. The blue outline marks the one card that needs an answer. */
 .offer { border: 2px solid var(--beam); border-radius: 12px; overflow: hidden; }
