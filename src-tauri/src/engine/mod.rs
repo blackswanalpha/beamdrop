@@ -1411,9 +1411,17 @@ async fn discovery_recv_loop(inner: Arc<Inner>, udp: Arc<UdpSocket>) {
                 let Ok(public_key) = decode_public_key(&announce.public_key) else {
                     continue;
                 };
-                let local_id = inner.local_read().id.clone();
-                if announce.id == local_id {
-                    continue;
+                {
+                    let local = inner.local_read();
+                    // A phone emulator or virtual machine on this computer is heard at
+                    // this computer's own address. With the same port, that address
+                    // leads back here and not to the other device.
+                    let own_address = announce.port == local.tcp_port
+                        && (source_ip.is_loopback()
+                            || local.addresses.contains(&source_ip.to_string()));
+                    if announce.id == local.id || own_address {
+                        continue;
+                    }
                 }
 
                 let mut changed = false;

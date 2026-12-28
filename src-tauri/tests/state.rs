@@ -279,6 +279,40 @@ async fn retry_with_shared_names() {
     );
 }
 
+/// A phone emulator on this computer: its announcements arrive from this computer's own
+/// address, with the port BeamDrop has here too. Whoever sends there reaches themselves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn own_address_is_no_device() {
+    let root = TestDir::new("own-address");
+    let ua = udp_port();
+    let mut oa = opts("Alice", &root.join("a"));
+    oa.discovery_port = ua;
+    let alice = Engine::start(oa, Box::new(|_| {})).await.unwrap();
+    let own = alice.snapshot().local.tcp_port;
+    let say = |from: &str, name: &str, port: u16| {
+        let id = uuid::Uuid::new_v4().to_string();
+        std::net::UdpSocket::bind((from, 0))
+            .unwrap()
+            .send_to(&build_packet(&id, name, port, &[1; 32], "android"), ("127.0.0.1", ua))
+            .unwrap();
+    };
+    say("127.0.0.1", "Phone here", own);
+    // The network card's address, for a machine that has one.
+    if let Some(card) = alice.snapshot().local.addresses.first() {
+        say(card, "Phone on the card", own);
+    }
+    // Another copy on this computer has a port of its own, and is a device.
+    say("127.0.0.1", "Other copy", other_port(own));
+    wait_for(&alice, "the other copy", 5, |s| {
+        s.peers.iter().any(|p| p.name == "Other copy").then_some(())
+    })
+    .await;
+    assert_eq!(peers(&alice.snapshot()).len(), 1, "{:?}", peers(&alice.snapshot()));
+}
+fn other_port(own: u16) -> u16 {
+    if own == 9 { 10 } else { 9 }
+}
+
 /// Same laptop, two network cards on the LAN: announcements arrive from two addresses.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_addresses_flap() {
