@@ -6,6 +6,7 @@
  *  - At most one render per animation frame.
  *  - Elements are created once per item and then patched, never rebuilt, so
  *    buttons stay clickable, focus stays put, and animations don't restart.
+ *  - A button that a render has just put somewhere ignores presses for a moment.
  */
 (() => {
   "use strict";
@@ -19,6 +20,7 @@
 
   const SPLASH_MS = 1200; // shortest time the splash is up, counted from page load
   const SPLASH_LEAVE_MS = 560; // a little over the .splash-half transition
+  const SETTLE_MS = 500; // longer than it takes to stop a press, or to double-click
 
   let shown = null;
   let update = { revision: -1, status: "idle" };
@@ -29,6 +31,8 @@
   const busyOffers = new Set();
   const cancelling = new Set();
   const retrying = new Set();
+  const movedAt = new WeakMap(); // card button -> when it last appeared or moved
+  let tooSoon = false; // whether the last press came before its button had settled
   let dragTarget = null;
 
   // ---------- formatting ----------
@@ -137,7 +141,7 @@
     renderQueued = true;
     requestAnimationFrame(() => {
       renderQueued = false;
-      if (shown) render(shown);
+      if (shown) draw();
     });
   }
 
@@ -165,6 +169,35 @@
     const result = await invoke(command, args || {});
     accept(result);
     return result;
+  }
+
+  // ---------- steady buttons ----------
+  // A render can slide a button under a press that was meant for another one,
+  // such as Accept to where Cancel was. Accepting files must never happen that way.
+  const cardButtons = () => [...document.querySelectorAll("[data-action]")];
+
+  function place(button) {
+    const { left, top } = button.getBoundingClientRect();
+    return `${left} ${top}`;
+  }
+
+  function unsettle(buttons) {
+    buttons.forEach((button) => movedAt.set(button, performance.now()));
+  }
+
+  function draw() {
+    const before = new Map(cardButtons().map((button) => [button, place(button)]));
+    render(shown);
+    unsettle(cardButtons().filter((button) => before.get(button) !== place(button)));
+  }
+
+  function judgePress(event) {
+    const button = event.target.closest("[data-action]");
+    // Quick presses on the × of finished rows are meant for one row after another.
+    tooSoon = Boolean(button) && button.dataset.action !== "dismiss-transfer"
+      && performance.now() - movedAt.get(button) < SETTLE_MS;
+    // Someone clicking impatiently has to stop first.
+    if (tooSoon) unsettle([button]);
   }
 
   // ---------- rendering ----------
@@ -482,7 +515,11 @@
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = action[0];
-      button.addEventListener("click", () => { node.remove(); action[1](); });
+      button.addEventListener("click", () => {
+        node.remove();
+        unsettle(cardButtons()); // one of them may have been below
+        action[1]();
+      });
       node.append(button);
     }
     const stack = $("toasts");
@@ -683,8 +720,10 @@
   };
 
   function wire() {
+    document.addEventListener("pointerdown", judgePress);
     document.addEventListener("click", (event) => {
       const button = event.target.closest("[data-action]");
+      if (event.detail && tooSoon) return; // a click by keyboard has no detail
       if (button && !button.disabled) ACTIONS[button.dataset.action](button.closest("[data-id]").dataset.id);
     });
     document.addEventListener("contextmenu", (event) => {
@@ -699,6 +738,7 @@
     $("settings").addEventListener("mousedown", (event) => {
       if (event.target === $("settings")) $("settings").close();
     });
+    $("settings").addEventListener("close", () => unsettle(cardButtons()));
     $("save-name-btn").addEventListener("click", saveName);
     $("settings-name").addEventListener("keydown", (event) => { if (event.key === "Enter") saveName(); });
     $("change-folder-btn").addEventListener("click", changeFolder);
