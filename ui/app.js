@@ -17,6 +17,9 @@
   const ACTIVE = new Set(["preparing", "waiting", "transferring"]);
   const PLATFORM = { windows: "Windows", macos: "macOS", linux: "Linux" };
 
+  const SPLASH_MS = 1200; // shortest time the splash is up, counted from page load
+  const SPLASH_LEAVE_MS = 560; // a little over the .splash-half transition
+
   let shown = null;
   let update = { revision: -1, status: "idle" };
   let postponed = null; // version the user chose to install later
@@ -701,8 +704,36 @@
     $("clear-finished-btn").addEventListener("click", () => attempt("clear_finished"));
   }
 
+  /** Part the splash once the app behind it is ready, but never mid-entrance. */
+  async function endSplash() {
+    const splash = $("splash");
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    await wait(Math.max(0, SPLASH_MS - performance.now()));
+    document.querySelector(".shell").inert = false;
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      splash.classList.add("leaving");
+      await wait(SPLASH_LEAVE_MS);
+    }
+    splash.remove();
+    // The window opened in the splash's blue, which would show at the edges when resizing.
+    if (!invoke) return;
+    await Promise.allSettled([
+      tauri.window.getCurrentWindow().setBackgroundColor("#ffffff"),
+      tauri.webview.getCurrentWebview().setBackgroundColor("#ffffff"),
+    ]);
+  }
+
   async function boot() {
+    document.querySelector(".shell").inert = true; // keeps Tab out while covered
     wire();
+    try {
+      await connect();
+    } finally {
+      endSplash();
+    }
+  }
+
+  async function connect() {
     if (!invoke) {
       showBanner("BeamDrop is running outside its desktop window, so transfers are unavailable.");
       return;
