@@ -1,6 +1,6 @@
 //! Persistent user settings (laptop name, download folder, update checks).
 
-use crate::protocol::normalize_device_name;
+use crate::protocol::{clean_name, normalize_device_name};
 use directories::{BaseDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -65,8 +65,10 @@ pub fn default_device_name() -> String {
     let raw = hostname::get()
         .ok()
         .and_then(|name| name.into_string().ok())
-        .unwrap_or_else(|| "My Laptop".to_string());
-    normalize_device_name(&raw).unwrap_or_else(|_| "My Laptop".to_string())
+        .unwrap_or_else(|| "My Device".to_string());
+    // Many host names contain the full model name and are too long.
+    let short: String = clean_name(&raw).chars().take(32).collect();
+    normalize_device_name(&short).unwrap_or_else(|_| "My Device".to_string())
 }
 
 pub fn default_download_dir() -> PathBuf {

@@ -126,7 +126,7 @@ impl SecureChannel {
                 Some(actual) if actual == expected => {}
                 _ => {
                     return Err(SecurityError::Protocol(
-                        "The other laptop's security key didn't match its discovery announcement. The transfer was stopped to keep you safe."
+                        "The other device's security key didn't match its discovery announcement. The transfer was stopped to keep you safe."
                             .to_string(),
                     ))
                 }

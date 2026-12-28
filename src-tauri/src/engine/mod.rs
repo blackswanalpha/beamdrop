@@ -34,6 +34,10 @@ const DISCOVERY_INTERVAL: Duration = Duration::from_secs(2);
 /// Announcements are UDP and get lost on a Wi-Fi link that a bulk transfer is
 /// saturating, so a laptop stays listed through several missed ones.
 const PEER_TTL: Duration = Duration::from_secs(16);
+/// How long the address of a laptop counts without an announcement from it.
+const ADDRESS_TTL: Duration = Duration::from_secs(6);
+/// How long no bytes may move before the speed is shown as zero.
+const STALL_AFTER: Duration = Duration::from_secs(3);
 /// Laptops listed at once. Anyone on the network can announce made-up ones.
 const MAX_PEERS: usize = 256;
 const TICK_INTERVAL: Duration = Duration::from_millis(400);
@@ -51,6 +55,9 @@ const ACK_TIMEOUT: Duration = Duration::from_secs(120);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Skipped files listed per transfer; the rest are only counted.
 const MAX_LISTED_SKIPS: usize = 100;
+/// Memory for the file lists of all incoming transfers together. A list arrives
+/// before anyone has pressed Accept, so a stranger could otherwise fill it up.
+const MAX_OFFER_MEMORY: usize = 2 * MAX_MANIFEST_BYTES;
 const MAX_PENDING_OFFERS: usize = 16;
 const MAX_CONCURRENT_CONNECTIONS: usize = 48;
 
@@ -164,6 +171,8 @@ pub(crate) fn platform_name() -> &'static str {
         "windows"
     } else if cfg!(target_os = "macos") {
         "macos"
+    } else if cfg!(target_os = "android") {
+        "android"
     } else {
         "linux"
     }
@@ -193,6 +202,8 @@ pub(crate) struct PeerRecord {
     pub(crate) public_key: Option<Vec<u8>>,
     pub(crate) is_manual: bool,
     pub(crate) last_seen: Instant,
+    /// When it was last heard at `address`. It may announce itself on several.
+    pub(crate) address_seen: Instant,
 }
 
 pub(crate) struct PendingOffer {
@@ -225,6 +236,7 @@ impl Direction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TransferStatus {
     Preparing,
+    Connecting,
     Waiting,
     Transferring,
     Completed,
@@ -237,6 +249,7 @@ impl TransferStatus {
     fn as_str(self) -> &'static str {
         match self {
             TransferStatus::Preparing => "preparing",
+            TransferStatus::Connecting => "connecting",
             TransferStatus::Waiting => "waiting",
             TransferStatus::Transferring => "transferring",
             TransferStatus::Completed => "completed",
@@ -249,16 +262,47 @@ impl TransferStatus {
     fn is_active(self) -> bool {
         matches!(
             self,
-            TransferStatus::Preparing | TransferStatus::Waiting | TransferStatus::Transferring
+            TransferStatus::Preparing
+                | TransferStatus::Connecting
+                | TransferStatus::Waiting
+                | TransferStatus::Transferring
         )
     }
+}
+
+/// Something the user chose to send.
+#[derive(Clone)]
+pub enum SendItem {
+    /// A file or folder on this device's disk.
+    Path(PathBuf),
+    /// A file that another app hands out on request, as Android does.
+    File(SharedFile),
+    /// A folder that another app hands out, with everything inside it.
+    Folder {
+        name: String,
+        /// Paths below the folder, with `/` between the names.
+        dirs: Vec<String>,
+        files: Vec<SharedFile>,
+    },
+}
+
+#[derive(Clone)]
+pub struct SharedFile {
+    /// The name, or the path below the folder it belongs to.
+    pub path: String,
+    pub size: u64,
+    /// Milliseconds since 1970.
+    pub modified: Option<u64>,
+    /// Called when it is this file's turn, so thousands of files never have to
+    /// be open at once.
+    pub open: Arc<dyn Fn() -> std::io::Result<std::fs::File> + Send + Sync>,
 }
 
 /// What was sent and to whom, so a transfer that didn't work can be repeated.
 #[derive(Clone)]
 pub(crate) struct TransferSource {
     pub(crate) peer_id: String,
-    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) items: Vec<SendItem>,
 }
 
 #[derive(Clone)]
@@ -361,6 +405,11 @@ pub(crate) struct Inner {
     pub(crate) offers: Mutex<HashMap<String, PendingOffer>>,
     pub(crate) transfers: Mutex<HashMap<String, TransferRecord>>,
     pub(crate) cancels: Mutex<HashMap<String, CancellationToken>>,
+    /// Folders named after a sender that BeamDrop itself created since it was
+    /// started. Only these may be removed again when they are empty.
+    own_folders: Mutex<HashSet<PathBuf>>,
+    /// Bytes that all long file lists together may still use.
+    pub(crate) offer_memory: Arc<Semaphore>,
     /// Last snapshot revision. Holding the lock while building a snapshot makes
     /// a higher revision always mean newer state.
     revision: Mutex<u64>,
@@ -382,6 +431,10 @@ impl Inner {
 
     pub(crate) fn cancels(&self) -> MutexGuard<'_, HashMap<String, CancellationToken>> {
         self.cancels.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn own_folders(&self) -> MutexGuard<'_, HashSet<PathBuf>> {
+        self.own_folders.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn offers(&self) -> MutexGuard<'_, HashMap<String, PendingOffer>> {
@@ -615,6 +668,23 @@ impl Inner {
     }
 }
 
+impl Inner {
+    /// Speed is measured whenever bytes move, so only this can bring it down
+    /// when they stop. Returns whether anything changed.
+    fn reset_stalled_speeds(&self) -> bool {
+        let mut changed = false;
+        for record in self.transfers().values_mut() {
+            let still = record.sample_time.is_some_and(|last| last.elapsed() >= STALL_AFTER);
+            if still && record.speed_bps > 0.0 && record.status == TransferStatus::Transferring {
+                record.speed_bps = 0.0;
+                record.sample_time = Some(Instant::now());
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Engine options and handle
 // ---------------------------------------------------------------------------
@@ -652,6 +722,7 @@ impl Default for EngineOptions {
 }
 
 pub struct Engine {
+    settings_lock: Mutex<()>,
     inner: Arc<Inner>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -707,7 +778,7 @@ impl Engine {
                 }
                 Err(error) => {
                     warning = Some(format!(
-                        "Automatic discovery couldn't start on UDP port {} ({error}). You can still connect with the other laptop's direct address shown in its header.",
+                        "Automatic discovery couldn't start on UDP port {} ({error}). You can still connect with the other device's direct address shown in its header.",
                         options.discovery_port
                     ));
                 }
@@ -731,6 +802,8 @@ impl Engine {
             settings_path: options.settings_path.clone(),
             peers: Mutex::new(HashMap::new()),
             manual_peers: Mutex::new(HashMap::new()),
+            own_folders: Mutex::new(HashSet::new()),
+            offer_memory: Arc::new(Semaphore::new(MAX_OFFER_MEMORY)),
             offers: Mutex::new(HashMap::new()),
             transfers: Mutex::new(HashMap::new()),
             cancels: Mutex::new(HashMap::new()),
@@ -755,44 +828,24 @@ impl Engine {
             }));
         }
 
-        // LAN discovery.
+        // Without a discovery socket this still keeps the direct address current,
+        // which is then the only way for others to connect.
+        tasks.push(tokio::spawn(announce_loop(
+            inner.clone(),
+            udp.clone(),
+            options.enable_broadcast,
+            options.extra_announce_targets.clone(),
+            discovery_port,
+        )));
         if let Some(socket) = udp {
-            if !options.extra_announce_targets.is_empty() {
-                let inner = inner.clone();
-                let socket = socket.clone();
-                let extra = options.extra_announce_targets.clone();
-                let port = discovery_port;
-                tasks.push(tokio::spawn(async move {
-                    announce_loop(inner, socket, options.enable_broadcast, extra, port).await;
-                }));
-            } else {
-                let inner = inner.clone();
-                let socket = socket.clone();
-                let extra = Vec::new();
-                let port = discovery_port;
-                tasks.push(tokio::spawn(async move {
-                    announce_loop(inner, socket, options.enable_broadcast, extra, port).await;
-                }));
-            }
-            {
-                let inner = inner.clone();
-                let socket = socket.clone();
-                tasks.push(tokio::spawn(async move {
-                    discovery_recv_loop(inner, socket).await;
-                }));
-            }
-            // Expire peers that stopped announcing.
-            {
-                let inner = inner.clone();
-                tasks.push(tokio::spawn(async move {
-                    peer_expiry_loop(inner).await;
-                }));
-            }
+            tasks.push(tokio::spawn(discovery_recv_loop(inner.clone(), socket)));
         }
+        tasks.push(tokio::spawn(tick_loop(inner.clone())));
 
         Ok(Engine {
             inner,
             tasks: Mutex::new(tasks),
+            settings_lock: Mutex::new(()),
         })
     }
 
@@ -813,26 +866,14 @@ impl Engine {
 
     pub fn update_name(&self, raw_name: &str) -> Result<Snapshot, String> {
         let name = normalize_device_name(raw_name)?;
-        let mut settings = self.settings();
-        if settings.device_name == name {
-            return Ok(self.inner.build_snapshot());
-        }
-        settings.device_name = name.clone();
-        self.save_settings(&settings)?;
-        {
-            let mut local = self.inner.local_write();
-            local.name = name;
-        }
-        self.inner.publish();
-        Ok(self.inner.build_snapshot())
+        self.change_settings(|settings| settings.device_name = name)
     }
 
     pub fn set_download_dir(&self, raw_path: &str) -> Result<Snapshot, String> {
-        let trimmed = raw_path.trim();
-        if trimmed.is_empty() {
+        if raw_path.trim().is_empty() {
             return Err("Choose a folder to save received files.".to_string());
         }
-        let path = PathBuf::from(trimmed);
+        let path = PathBuf::from(raw_path);
         if !path.is_absolute() {
             return Err("Choose a full folder path using the folder picker.".to_string());
         }
@@ -842,18 +883,7 @@ impl Engine {
                 path.display()
             )
         })?;
-        let mut settings = self.settings();
-        if settings.download_dir == path {
-            return Ok(self.inner.build_snapshot());
-        }
-        settings.download_dir = path.clone();
-        self.save_settings(&settings)?;
-        {
-            let mut local = self.inner.local_write();
-            local.download_dir = path;
-        }
-        self.inner.publish();
-        Ok(self.inner.build_snapshot())
+        self.change_settings(|settings| settings.download_dir = path)
     }
 
     pub fn check_updates(&self) -> bool {
@@ -861,11 +891,24 @@ impl Engine {
     }
 
     pub fn set_check_updates(&self, enabled: bool) -> Result<Snapshot, String> {
-        let mut settings = self.settings();
-        if settings.check_updates != enabled {
-            settings.check_updates = enabled;
+        self.change_settings(|settings| settings.check_updates = enabled)
+    }
+
+    /// Change the settings on disk and then here. One change at a time, or two
+    /// at the same moment would undo each other.
+    fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<Snapshot, String> {
+        let _one_at_a_time = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let before = self.settings();
+        let mut settings = before.clone();
+        change(&mut settings);
+        if settings != before {
             self.save_settings(&settings)?;
-            self.inner.local_write().check_updates = enabled;
+            {
+                let mut local = self.inner.local_write();
+                local.name = settings.device_name;
+                local.download_dir = settings.download_dir;
+                local.check_updates = settings.check_updates;
+            }
             self.inner.publish();
         }
         Ok(self.inner.build_snapshot())
@@ -919,7 +962,7 @@ impl Engine {
                 let net = scan_network();
                 if net.addresses.contains(&ip) || ip.is_loopback() {
                     return Err(
-                        "That's this laptop's own direct address. Enter the other laptop's address."
+                        "That's this device's own direct address. Enter the other device's address."
                             .to_string(),
                     );
                 }
@@ -939,13 +982,14 @@ impl Engine {
                     id.clone(),
                     PeerRecord {
                         id,
-                        name: format!("Laptop at {ip}"),
+                        name: format!("Device at {ip}"),
                         address: IpAddr::V4(ip),
                         port,
                         platform: "unknown".to_string(),
                         public_key: None,
                         is_manual: true,
                         last_seen: Instant::now(),
+                        address_seen: Instant::now(),
                     },
                 );
             }
@@ -971,20 +1015,25 @@ impl Engine {
     // ----- sending -----
 
     pub fn send_files(&self, peer_id: &str, paths: Vec<String>) -> Result<Snapshot, String> {
-        if paths.is_empty() {
+        // Unreadable items are reported by the scan instead of blocking the rest.
+        let items = paths.into_iter().map(|path| SendItem::Path(path.into())).collect();
+        self.send_items(peer_id, items)
+    }
+
+    pub fn send_items(&self, peer_id: &str, items: Vec<SendItem>) -> Result<Snapshot, String> {
+        if items.is_empty() {
             return Err("Choose at least one file or folder to send.".to_string());
         }
-        if paths.len() > MAX_FILES {
+        if items.len() > MAX_FILES {
             return Err(format!(
                 "Too many items were selected at once (the limit is {MAX_FILES}). Select the folder that holds them instead."
             ));
         }
         let peer = self.resolve_peer(peer_id).ok_or_else(|| {
-            "That laptop is no longer nearby. Wait for it to reappear or add its direct address again."
+            "That device is no longer nearby. Wait for it to reappear or add its direct address again."
                 .to_string()
         })?;
-        // Unreadable items are reported by the scan instead of blocking the rest.
-        Ok(self.start_send(peer, paths.into_iter().map(PathBuf::from).collect()))
+        Ok(self.start_send(peer, items))
     }
 
     /// Send the same items again after a transfer failed, was declined, or was
@@ -1002,19 +1051,29 @@ impl Engine {
         // the only nearby laptop with the same name.
         let peer = self
             .resolve_peer(&source.peer_id)
-            .or_else(|| self.only_peer_named(&peer_name))
-            .ok_or_else(|| format!("{peer_name} isn't nearby right now. Open BeamDrop on it and try again."))?;
-        self.inner.transfers().remove(transfer_id);
-        Ok(self.start_send(peer, source.paths.clone()))
+            .map_or_else(|| self.only_peer_named(&peer_name), Ok)?;
+        // Whoever removes the old entry sends it again, so two quick clicks
+        // can't start two transfers.
+        if self.inner.transfers().remove(transfer_id).is_none() {
+            return Err("This transfer can't be sent again.".to_string());
+        }
+        Ok(self.start_send(peer, source.items.clone()))
     }
 
-    fn only_peer_named(&self, name: &str) -> Option<PeerRecord> {
+    fn only_peer_named(&self, name: &str) -> Result<PeerRecord, String> {
         let peers = self.inner.peers.lock().unwrap_or_else(|e| e.into_inner());
         let mut matches = peers
             .values()
             .filter(|peer| peer.name == name && peer.last_seen.elapsed() <= PEER_TTL);
-        let found = matches.next()?;
-        matches.next().is_none().then(|| found.clone())
+        match (matches.next(), matches.next()) {
+            (Some(peer), None) => Ok(peer.clone()),
+            (Some(_), Some(_)) => Err(format!(
+                "More than one nearby device is called {name}. Choose the right one in the list and send the files again."
+            )),
+            (None, _) => Err(format!(
+                "{name} isn't nearby right now. Open BeamDrop on it and try again."
+            )),
+        }
     }
 
     pub fn has_active_transfers(&self) -> bool {
@@ -1031,7 +1090,7 @@ impl Engine {
         !self.inner.offers().is_empty() || self.has_active_transfers()
     }
 
-    fn start_send(&self, peer: PeerRecord, paths: Vec<PathBuf>) -> Snapshot {
+    fn start_send(&self, peer: PeerRecord, items: Vec<SendItem>) -> Snapshot {
         let transfer_id = Uuid::new_v4().to_string();
         let cancel = CancellationToken::new();
         self.inner
@@ -1044,7 +1103,7 @@ impl Engine {
                 peer.name.clone(),
                 TransferSource {
                     peer_id: peer.id.clone(),
-                    paths: paths.clone(),
+                    items: items.clone(),
                 },
             ),
         );
@@ -1053,7 +1112,7 @@ impl Engine {
         let inner = self.inner.clone();
         let task_id = transfer_id.clone();
         tokio::spawn(async move {
-            sender::run_send_task(inner, task_id, peer, paths, cancel).await;
+            sender::run_send_task(inner, task_id, peer, items, cancel).await;
         });
 
         self.inner.build_snapshot()
@@ -1270,7 +1329,7 @@ async fn accept_loop(inner: Arc<Inner>, listener: TcpListener, semaphore: Arc<Se
 
 async fn announce_loop(
     inner: Arc<Inner>,
-    udp: Arc<UdpSocket>,
+    udp: Option<Arc<UdpSocket>>,
     broadcast_enabled: bool,
     extra_targets: Vec<SocketAddr>,
     discovery_port: u16,
@@ -1298,6 +1357,9 @@ async fn announce_loop(
             inner.publish();
         }
 
+        let Some(udp) = &udp else {
+            continue;
+        };
         let packet = {
             let local = inner.local_read();
             build_packet(
@@ -1358,19 +1420,36 @@ async fn discovery_recv_loop(inner: Arc<Inner>, udp: Arc<UdpSocket>) {
                 {
                     let mut peers = inner.peers.lock().unwrap_or_else(|e| e.into_inner());
                     let now = Instant::now();
+                    if !peers.contains_key(&announce.id) {
+                        // Whatever was at this address and port before is gone:
+                        // BeamDrop gets a new ID each time it is started.
+                        peers.retain(|_, peer| {
+                            (peer.address, peer.port) != (IpAddr::V4(source_ip), announce.port)
+                        });
+                    }
                     let full = peers.len() >= MAX_PEERS;
                     match peers.get_mut(&announce.id) {
                         // A laptop keeps its key for as long as it keeps its ID,
                         // so this is someone else posing as it.
                         Some(existing) if existing.public_key.as_deref() != Some(public_key.as_slice()) => {}
                         Some(existing) => {
-                            if existing.address != IpAddr::V4(source_ip)
-                                || existing.port != announce.port
+                            // A laptop on two networks is heard at two addresses.
+                            // Stay with one for as long as it works.
+                            let address = IpAddr::V4(source_ip);
+                            if existing.address != address
+                                && existing.address_seen.elapsed() > ADDRESS_TTL
+                            {
+                                existing.address = address;
+                                changed = true;
+                            }
+                            if existing.address == address {
+                                existing.address_seen = now;
+                            }
+                            if existing.port != announce.port
                                 || existing.name != announce.name
                                 || existing.platform != announce.platform
                             {
                                 changed = true;
-                                existing.address = IpAddr::V4(source_ip);
                                 existing.port = announce.port;
                                 existing.name = announce.name;
                                 existing.platform = announce.platform;
@@ -1390,6 +1469,7 @@ async fn discovery_recv_loop(inner: Arc<Inner>, udp: Arc<UdpSocket>) {
                                     public_key: Some(public_key),
                                     is_manual: false,
                                     last_seen: now,
+                                    address_seen: now,
                                 },
                             );
                             changed = true;
@@ -1412,7 +1492,8 @@ async fn discovery_recv_loop(inner: Arc<Inner>, udp: Arc<UdpSocket>) {
     }
 }
 
-async fn peer_expiry_loop(inner: Arc<Inner>) {
+/// Expire laptops that stopped announcing, and speeds of transfers that stand still.
+async fn tick_loop(inner: Arc<Inner>) {
     let mut interval = tokio::time::interval(TICK_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -1423,7 +1504,7 @@ async fn peer_expiry_loop(inner: Arc<Inner>) {
             peers.retain(|_, peer| peer.last_seen.elapsed() <= PEER_TTL);
             peers.len() != before
         };
-        if removed {
+        if inner.reset_stalled_speeds() || removed {
             inner.publish();
         }
     }

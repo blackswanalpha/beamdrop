@@ -26,6 +26,8 @@ pub const MAX_REL_PATH_LEN: usize = 1_000;
 /// Longest single file or folder name, in UTF-16 units (the NTFS limit).
 pub const MAX_COMPONENT_CHARS: usize = 255;
 pub const MAX_SENDER_NAME_CHARS: usize = 64;
+/// Longest file extension that is kept when a name is shortened, in bytes.
+pub const MAX_EXTENSION_LEN: usize = 32;
 pub const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024 * 1024; // 16 TiB
 
 /// Plaintext bytes per encrypted data frame. Noise adds a 16-byte tag and the
@@ -79,6 +81,23 @@ pub struct Offer {
     #[serde(default)]
     pub dirs: Vec<String>,
     pub total_bytes: u64,
+    /// Items the sender had to leave out, so that both sides can list them.
+    /// Older versions ignore these two fields.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedEntry>,
+    /// The list above ends after a while. This counts all of them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped_count: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SkippedEntry {
+    pub path: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -139,10 +158,10 @@ pub fn clean_name(raw: &str) -> String {
 pub fn normalize_device_name(raw: &str) -> Result<String, String> {
     let name = clean_name(raw);
     if name.is_empty() {
-        return Err("Enter a name for this laptop.".to_string());
+        return Err("Enter a name for this device.".to_string());
     }
     if name.chars().count() > 32 {
-        return Err("Keep the laptop name to 32 characters or fewer.".to_string());
+        return Err("Keep the device name to 32 characters or fewer.".to_string());
     }
     Ok(name)
 }
@@ -252,10 +271,20 @@ pub fn validate_offer(offer: &Offer) -> Result<ValidatedOffer, String> {
             "This transfer has too many files (the limit is {MAX_FILES})."
         ));
     }
-    if offer.dirs.len() > MAX_DIRS {
-        return Err(format!(
-            "This transfer has too many folders (the limit is {MAX_DIRS})."
-        ));
+    // Folders are also created for files whose folder isn't listed.
+    let mut folders: HashSet<&str> = HashSet::new();
+    let listed = offer.dirs.iter().map(String::as_str);
+    let parents = offer.files.iter().filter_map(|file| Some(file.path.rsplit_once('/')?.0));
+    for path in listed.chain(parents) {
+        let mut folder = Some(path);
+        while let Some(path) = folder.filter(|path| folders.insert(path)) {
+            folder = path.rsplit_once('/').map(|(parent, _)| parent);
+        }
+        if folders.len() > MAX_DIRS {
+            return Err(format!(
+                "This transfer has too many folders (the limit is {MAX_DIRS})."
+            ));
+        }
     }
     if offer.files.is_empty() && offer.dirs.is_empty() {
         return Err("This transfer is empty.".to_string());
@@ -360,26 +389,26 @@ pub fn parse_direct_address(raw: &str) -> Result<std::net::SocketAddr, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(
-            "Enter the other laptop's direct address, for example 192.168.1.42:51234."
+            "Enter the other device's direct address, for example 192.168.1.42:51234."
                 .to_string(),
         );
     }
     let addr = trimmed.parse::<std::net::SocketAddr>().map_err(|_| {
         if trimmed.parse::<std::net::IpAddr>().is_ok() {
-            "Add the port shown in the other laptop's Direct address, for example 192.168.1.42:51234."
+            "Add the port shown in the other device's Direct address, for example 192.168.1.42:51234."
                 .to_string()
         } else {
-            "That doesn't look like a direct address. Use the IP:port shown at the top of the other laptop's BeamDrop window."
+            "That doesn't look like a direct address. Use the IP:port shown at the top of the other device's BeamDrop window."
                 .to_string()
         }
     })?;
     match addr {
         std::net::SocketAddr::V4(v4) => {
             if v4.port() == 0 {
-                return Err("The port cannot be 0. Copy the full direct address from the other laptop.".to_string());
+                return Err("The port cannot be 0. Copy the full direct address from the other device.".to_string());
             }
             if v4.ip().is_unspecified() || v4.ip().is_broadcast() || v4.ip().is_multicast() {
-                return Err("Use the other laptop's own IP address, not a broadcast or placeholder address.".to_string());
+                return Err("Use the other device's own IP address, not a broadcast or placeholder address.".to_string());
             }
             Ok(addr)
         }
@@ -393,7 +422,8 @@ pub fn parse_direct_address(raw: &str) -> Result<std::net::SocketAddr, String> {
 /// stays a valid file name.
 pub fn numbered_name(name: &str, is_dir: bool, number: u32) -> String {
     let (stem, ext) = match name.rfind('.') {
-        Some(dot) if !is_dir && dot > 0 => name.split_at(dot),
+        // What follows the first dot of a long sentence isn't an extension.
+        Some(dot) if !is_dir && dot > 0 && name.len() - dot <= MAX_EXTENSION_LEN => name.split_at(dot),
         _ => (name, ""),
     };
     let mut stem = stem.to_string();
@@ -419,7 +449,7 @@ pub fn sanitize_folder_component(raw: &str) -> String {
     let limited: String = trimmed.chars().take(28).collect();
     let candidate = limited.trim().to_string();
     if candidate.is_empty() || is_windows_reserved(&candidate) {
-        "Laptop".to_string()
+        "Device".to_string()
     } else {
         candidate
     }
@@ -445,6 +475,8 @@ mod tests {
             total_bytes: files.iter().map(|f| f.size).sum(),
             files,
             dirs: dirs.iter().map(|d| (*d).to_string()).collect(),
+            skipped: Vec::new(),
+            skipped_count: 0,
         }
     }
 
@@ -530,7 +562,7 @@ mod tests {
     fn folder_component_is_sanitized() {
         assert_eq!(sanitize_folder_component("Alice's Laptop"), "Alice's Laptop");
         assert_eq!(sanitize_folder_component("../../etc"), "_.._etc");
-        assert_eq!(sanitize_folder_component("CON"), "Laptop");
-        assert_eq!(sanitize_folder_component("   "), "Laptop");
+        assert_eq!(sanitize_folder_component("CON"), "Device");
+        assert_eq!(sanitize_folder_component("   "), "Device");
     }
 }

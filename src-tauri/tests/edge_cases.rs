@@ -211,6 +211,8 @@ impl Raw {
             total_bytes: files.iter().map(|f| f.size).sum(),
             files,
             dirs: Vec::new(),
+            skipped: Vec::new(),
+            skipped_count: 0,
         };
         let bytes = serde_json::to_vec(&offer).unwrap();
         for (index, chunk) in bytes.chunks(OFFER_CHUNK_SIZE).enumerate() {

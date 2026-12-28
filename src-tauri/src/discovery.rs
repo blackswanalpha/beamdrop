@@ -53,7 +53,7 @@ pub fn parse_packet(bytes: &[u8]) -> Option<Announce> {
 
     let platform = announce.platform.trim().to_ascii_lowercase();
     announce.platform = match platform.as_str() {
-        "windows" | "macos" | "linux" => platform,
+        "windows" | "macos" | "linux" | "android" => platform,
         _ => "unknown".to_string(),
     };
     Some(announce)
@@ -63,7 +63,7 @@ fn sanitize_display_name(raw: &str) -> String {
     let limited: String = clean_name(raw).chars().take(32).collect();
     let trimmed = limited.trim();
     if trimmed.is_empty() {
-        "Laptop".to_string()
+        "Device".to_string()
     } else {
         trimmed.to_string()
     }

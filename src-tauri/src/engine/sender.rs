@@ -25,14 +25,42 @@ const READ_AHEAD_BLOCKS: usize = 4;
 const DECISION_GRACE: Duration = Duration::from_secs(60);
 /// How long to wait for the receiver's last word once the user pressed Cancel.
 const LATE_CANCEL_WAIT: Duration = Duration::from_secs(15);
+/// Time to save one small file on a slow disk with a busy virus scanner.
+const ACK_TIME_PER_FILE: Duration = Duration::from_millis(100);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct ScanFile {
     /// Forward-slash relative path as sent in the offer.
     rel: String,
-    /// Native path used to open the file for reading.
-    abs: PathBuf,
+    content: Content,
     size: u64,
+}
+
+/// Where the bytes of a file come from.
+#[derive(Clone)]
+enum Content {
+    Disk(PathBuf),
+    Shared(SharedFile),
+}
+
+impl Content {
+    fn open(&self) -> std::io::Result<std::fs::File> {
+        let path = match self {
+            Content::Disk(path) => path,
+            Content::Shared(file) => return (file.open)(),
+        };
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        // Something else may have taken the file's place since the scan. Opening
+        // a pipe would wait until another program writes to it.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+        let file = options.open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::other("it isn't a regular file any more"));
+        }
+        Ok(file)
+    }
 }
 
 struct Manifest {
@@ -136,6 +164,9 @@ impl Scanner {
             ));
         }
         if !self.claim(rel) {
+            if let Some(skipped) = self.skipped.last_mut() {
+                skipped.reason.push_str(" Nothing in this folder was sent.");
+            }
             return Ok(false);
         }
         self.dirs.push(rel.to_string());
@@ -145,8 +176,9 @@ impl Scanner {
     fn add_file(
         &mut self,
         rel: String,
-        abs: PathBuf,
-        metadata: &std::fs::Metadata,
+        content: Content,
+        size: u64,
+        modified: Option<u64>,
     ) -> Result<(), String> {
         if self.files.len() >= MAX_FILES {
             return Err(format!(
@@ -156,23 +188,61 @@ impl Scanner {
         if !self.claim(&rel) {
             return Ok(());
         }
-        let size = metadata.len();
         self.total = self
             .total
             .checked_add(size)
             .filter(|total| *total <= MAX_TOTAL_BYTES)
             .ok_or_else(|| "This transfer is larger than BeamDrop's 16 TB limit.".to_string())?;
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|age| age.as_millis() as u64);
         self.entries.push(FileEntry {
             path: rel.clone(),
             size,
             modified,
         });
-        self.files.push(ScanFile { rel, abs, size });
+        self.files.push(ScanFile { rel, content, size });
+        Ok(())
+    }
+
+    fn add_disk_file(
+        &mut self,
+        rel: String,
+        path: PathBuf,
+        metadata: &std::fs::Metadata,
+    ) -> Result<(), String> {
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|age| age.as_millis() as u64);
+        self.add_file(rel, Content::Disk(path), metadata.len(), modified)
+    }
+
+    fn add_shared_file(&mut self, rel: String, file: SharedFile) -> Result<(), String> {
+        let (size, modified) = (file.size, file.modified);
+        self.add_file(rel, Content::Shared(file), size, modified)
+    }
+
+    fn add_shared_folder(
+        &mut self,
+        root: &str,
+        dirs: Vec<String>,
+        files: Vec<SharedFile>,
+    ) -> Result<(), String> {
+        let mut left_out: Vec<String> = Vec::new();
+        let inside = |left_out: &[String], rel: &str| {
+            left_out.iter().any(|dir| rel.strip_prefix(dir.as_str()).is_some_and(|rest| rest.starts_with('/')))
+        };
+        let dirs = dirs.iter().map(|dir| format!("{root}/{dir}"));
+        for dir in std::iter::once(root.to_string()).chain(dirs) {
+            if !inside(&left_out, &dir) && !self.add_dir(&dir)? {
+                left_out.push(dir);
+            }
+        }
+        for file in files {
+            let rel = format!("{root}/{}", file.path);
+            if !inside(&left_out, &rel) {
+                self.add_shared_file(rel, file)?;
+            }
+        }
         Ok(())
     }
 
@@ -228,6 +298,11 @@ impl Scanner {
                 // Symlinks inside folders are skipped so a link can never
                 // pull in files from outside the selected folder or loop.
                 if metadata.file_type().is_symlink() {
+                    // Windows keeps hidden links to its old folder names in
+                    // Documents. Listing those would only confuse people.
+                    if !cfg!(windows) {
+                        self.skip(rel, "Links aren't sent.");
+                    }
                     continue;
                 }
                 if metadata.is_dir() {
@@ -235,9 +310,10 @@ impl Scanner {
                         stack.push((entry.path(), rel));
                     }
                 } else if metadata.is_file() {
-                    self.add_file(rel, entry.path(), &metadata)?;
+                    self.add_disk_file(rel, entry.path(), &metadata)?;
+                } else {
+                    self.skip(rel, "It isn't a regular file or folder.");
                 }
-                // Sockets, devices, and other special files are left out.
             }
         }
         Ok(())
@@ -247,7 +323,7 @@ impl Scanner {
 /// Walk the selected files/folders and build a validated offer manifest.
 /// Runs on a blocking thread because it does synchronous disk I/O.
 fn build_manifest(
-    paths: Vec<PathBuf>,
+    items: Vec<SendItem>,
     sender_name: &str,
     transfer_id: &str,
     cancel: &CancellationToken,
@@ -263,10 +339,23 @@ fn build_manifest(
     let mut root_names: HashSet<String> = HashSet::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
 
-    for path in paths {
+    for item in items {
         if cancel.is_cancelled() {
             return Err("Cancelled.".to_string());
         }
+        let path = match item {
+            SendItem::Path(path) => path,
+            SendItem::File(file) => {
+                let rel = unique_root_name(&file.path, false, &mut root_names);
+                scan.add_shared_file(rel, file)?;
+                continue;
+            }
+            SendItem::Folder { name, dirs, files } => {
+                let root = unique_root_name(&name, true, &mut root_names);
+                scan.add_shared_folder(&root, dirs, files)?;
+                continue;
+            }
+        };
         // The same item picked twice is sent once.
         if !seen.insert(path.clone()) {
             continue;
@@ -290,7 +379,7 @@ fn build_manifest(
             }
         } else if metadata.is_file() {
             let rel = unique_root_name(&name, false, &mut root_names);
-            scan.add_file(rel, path, &metadata)?;
+            scan.add_disk_file(rel, path, &metadata)?;
         } else {
             scan.skip(shown, "It isn't a regular file or folder.");
         }
@@ -330,6 +419,15 @@ fn build_manifest(
         files: entries,
         dirs,
         total_bytes: total,
+        skipped_count: skipped.len(),
+        skipped: skipped
+            .iter()
+            .take(MAX_LISTED_SKIPS)
+            .map(|file| SkippedEntry {
+                path: file.path.clone(),
+                reason: file.reason.clone(),
+            })
+            .collect(),
     };
     // Run the exact validation the receiver will run, so problems are
     // reported here with clear wording.
@@ -376,10 +474,12 @@ fn read_one(
     events: &mpsc::Sender<ReadEvent>,
 ) -> Result<Result<[u8; 32], String>, Closed> {
     const CHANGED: &str = "It changed while it was being sent.";
-    let mut handle = match std::fs::File::open(&file.abs) {
+    let mut handle = match file.content.open() {
         Ok(handle) => handle,
         Err(error) => return Ok(Err(read_problem(&error))),
     };
+    let modified = |handle: &std::fs::File| handle.metadata().and_then(|data| data.modified()).ok();
+    let before = modified(&handle);
     let mut hasher = blake3::Hasher::new();
     let mut remaining = file.size;
     while remaining > 0 {
@@ -397,9 +497,10 @@ fn read_one(
             .blocking_send(ReadEvent::Data(block))
             .map_err(|_| Closed)?;
     }
-    // The file must end exactly where the offer said it would.
+    // The file must end exactly where the offer said it would. The checksum only
+    // covers what was read, so it can't tell that half of it is a newer version.
     match handle.read(&mut [0u8; 1]) {
-        Ok(0) => Ok(Ok(*hasher.finalize().as_bytes())),
+        Ok(0) if modified(&handle) == before => Ok(Ok(*hasher.finalize().as_bytes())),
         Ok(_) => Ok(Err(CHANGED.to_string())),
         Err(error) => Ok(Err(read_problem(&error))),
     }
@@ -435,11 +536,11 @@ pub(super) async fn run_send_task(
     inner: Arc<Inner>,
     transfer_id: String,
     peer: PeerRecord,
-    paths: Vec<PathBuf>,
+    items: Vec<SendItem>,
     cancel: CancellationToken,
 ) {
     let _awake = crate::platform::KeepAwake::new();
-    let outcome = send_transfer(&inner, &transfer_id, &peer, paths, &cancel).await;
+    let outcome = send_transfer(&inner, &transfer_id, &peer, items, &cancel).await;
     match outcome {
         Ok(()) => inner.finalize_transfer(&transfer_id, TransferStatus::Completed, None),
         Err(Outcome::Cancelled) => {
@@ -458,7 +559,7 @@ async fn send_transfer(
     inner: &Arc<Inner>,
     transfer_id: &str,
     peer: &PeerRecord,
-    paths: Vec<PathBuf>,
+    items: Vec<SendItem>,
     cancel: &CancellationToken,
 ) -> Result<(), Outcome> {
     let (sender_name, key) = {
@@ -472,7 +573,7 @@ async fn send_transfer(
         let tid = transfer_id.to_string();
         let scan_cancel = cancel.clone();
         let join =
-            tokio::task::spawn_blocking(move || build_manifest(paths, &name, &tid, &scan_cancel));
+            tokio::task::spawn_blocking(move || build_manifest(items, &name, &tid, &scan_cancel));
         let scanned = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(Outcome::Cancelled),
@@ -499,6 +600,8 @@ async fn send_transfer(
     }
 
     // 2. Connect.
+    inner.with_transfer(transfer_id, |record| record.status = TransferStatus::Connecting);
+    inner.publish();
     let address = SocketAddr::new(peer.address, peer.port);
     let stream = tokio::select! {
         biased;
@@ -506,7 +609,7 @@ async fn send_transfer(
         res = timeout(CONNECT_TIMEOUT, TcpStream::connect(address)) => match res {
             Err(_) => {
                 return Err(Outcome::Failed(format!(
-                    "Timed out connecting to {} at {address}. Make sure both laptops are on the same Wi-Fi and that BeamDrop is open on the other laptop.",
+                    "Timed out connecting to {} at {address}. Make sure both devices are on the same Wi-Fi and that BeamDrop is open on the other device.",
                     peer.name
                 )))
             }
@@ -517,6 +620,7 @@ async fn send_transfer(
         }
     };
     let _ = stream.set_nodelay(true);
+    detect_dead_peer(&stream);
 
     // 3. Noise XX handshake. Discovery peers are pinned to the static key they
     //    advertised; manual peers have no advertised key to pin to.
@@ -528,7 +632,7 @@ async fn send_transfer(
             Ok(channel) => channel,
             Err(SecurityError::Timeout) => {
                 return Err(Outcome::Failed(format!(
-                    "{} didn't answer with a BeamDrop secure handshake in time. Make sure the address and port belong to BeamDrop on the other laptop.",
+                    "{} didn't answer with a BeamDrop secure handshake in time. Make sure the address and port belong to BeamDrop on the other device.",
                     peer.name
                 )))
             }
@@ -551,7 +655,10 @@ async fn send_transfer(
     .await;
     match &result {
         Err(Outcome::Failed(message)) => send_error_best_effort(&mut channel, message).await,
-        Err(Outcome::Cancelled) => send_cancel_best_effort(&mut channel).await,
+        // The user sees the cancel at once, however long it takes to arrive.
+        Err(Outcome::Cancelled) => {
+            tokio::spawn(async move { send_cancel_best_effort(&mut channel).await });
+        }
         _ => {}
     }
     result
@@ -592,7 +699,7 @@ async fn send_after_handshake(
             let remote: ServerHello = decode_json(kind, &payload).map_err(Outcome::Failed)?;
             if remote.version != PROTOCOL_VERSION {
                 return Err(Outcome::Failed(format!(
-                    "{peer_name} is using a different version of BeamDrop. Install the same version on both laptops and try again."
+                    "{peer_name} is using a different version of BeamDrop. Install the same version on both devices and try again."
                 )));
             }
             if let Ok(remote_name) = normalize_device_name(&remote.name) {
@@ -608,10 +715,10 @@ async fn send_after_handshake(
                 }
             }
         }
-        FRAME_ERROR => return Err(Outcome::Failed(error_text(&payload))),
+        FRAME_ERROR => return Err(Outcome::Failed(remote_error(peer_name, &payload))),
         _ => {
             return Err(Outcome::Failed(
-                "The other laptop didn't reply like a BeamDrop app. Check the address and try again."
+                "The other device didn't reply like a BeamDrop app. Check the address and try again."
                     .to_string(),
             ))
         }
@@ -664,11 +771,11 @@ async fn send_after_handshake(
     };
     let decision: Decision = match kind {
         FRAME_DECISION => decode_json(kind, &payload).map_err(Outcome::Failed)?,
-        FRAME_ERROR => return Err(Outcome::Failed(error_text(&payload))),
+        FRAME_ERROR => return Err(Outcome::Failed(remote_error(peer_name, &payload))),
         FRAME_CANCEL => return Err(Outcome::Cancelled),
         _ => {
             return Err(Outcome::Failed(
-                "The other laptop sent an unexpected reply to the transfer offer.".to_string(),
+                "The other device sent an unexpected reply to the transfer offer.".to_string(),
             ))
         }
     };
@@ -765,9 +872,12 @@ async fn send_after_handshake(
     if let Err(error) = send_frame_timeout(channel, FRAME_COMPLETE, &[], WRITE_TIMEOUT).await {
         return Err(send_failure_outcome(channel, &error, peer_name).await);
     }
+    // Thousands of small files fit into the network buffers, so the receiver may
+    // have most of them still to save.
+    let confirm_timeout = ACK_TIMEOUT + ACK_TIME_PER_FILE * files.len() as u32;
     let final_reply = tokio::select! {
         biased;
-        res = recv_frame_timeout(channel, ACK_TIMEOUT) => res,
+        res = recv_frame_timeout(channel, confirm_timeout) => res,
         _ = async {
             cancel.cancelled().await;
             tokio::time::sleep(LATE_CANCEL_WAIT).await;
@@ -806,10 +916,10 @@ async fn send_after_handshake(
                 })))
             }
         }
-        FRAME_ERROR => Err(Outcome::Failed(error_text(&payload))),
+        FRAME_ERROR => Err(Outcome::Failed(remote_error(peer_name, &payload))),
         FRAME_CANCEL => Err(Outcome::Cancelled),
         _ => Err(Outcome::Failed(
-            "The other laptop sent an unexpected message at the end of the transfer.".to_string(),
+            "The other device sent an unexpected message at the end of the transfer.".to_string(),
         )),
     }
 }
@@ -828,9 +938,9 @@ async fn check_remote_control(
     }
     match recv_frame_timeout(channel, Duration::from_secs(5)).await {
         Ok((FRAME_CANCEL, _)) => Err(Outcome::Cancelled),
-        Ok((FRAME_ERROR, payload)) => Err(Outcome::Failed(error_text(&payload))),
+        Ok((FRAME_ERROR, payload)) => Err(Outcome::Failed(remote_error(peer_name, &payload))),
         Ok(_) => Err(Outcome::Failed(
-            "The other laptop sent an unexpected message during the transfer.".to_string(),
+            "The other device sent an unexpected message during the transfer.".to_string(),
         )),
         Err(error) => Err(Outcome::Failed(describe_net_error(&error, peer_name))),
     }
@@ -872,7 +982,7 @@ async fn send_failure_outcome(
         if let Ok((kind, payload)) = recv_frame_timeout(channel, Duration::from_millis(500)).await {
             match kind {
                 FRAME_CANCEL => return Outcome::Cancelled,
-                FRAME_ERROR => return Outcome::Failed(error_text(&payload)),
+                FRAME_ERROR => return Outcome::Failed(remote_error(peer_name, &payload)),
                 _ => {}
             }
         }
@@ -912,6 +1022,7 @@ mod tests {
     }
 
     fn scan(paths: Vec<PathBuf>) -> Result<Manifest, String> {
+        let paths = paths.into_iter().map(SendItem::Path).collect();
         let id = Uuid::new_v4().to_string();
         build_manifest(paths, "Alice", &id, &CancellationToken::new())
     }
