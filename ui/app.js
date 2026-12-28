@@ -33,6 +33,8 @@
   const retrying = new Set();
   const movedAt = new WeakMap(); // card button -> when it last appeared or moved
   let tooSoon = false; // whether the last press came before its button had settled
+  let focused = null; // what the person last moved the focus to
+  let focusRing = false; // whether they did it with the keyboard
   let dragTarget = null;
 
   // ---------- formatting ----------
@@ -187,7 +189,7 @@
 
   function draw() {
     const before = new Map(cardButtons().map((button) => [button, place(button)]));
-    render(shown);
+    keepFocus(() => render(shown));
     unsettle(cardButtons().filter((button) => before.get(button) !== place(button)));
   }
 
@@ -198,6 +200,24 @@
       && performance.now() - movedAt.get(button) < SETTLE_MS;
     // Someone clicking impatiently has to stop first.
     if (tooSoon) unsettle([button]);
+  }
+
+  // ---------- focus ----------
+  /** Focus is lost when its card is moved or removed, or its button is disabled for
+   * a while. Put it back, or on the card that comes next. That is the card and not
+   * a button in it, so that Enter pressed twice can't answer or cancel anything else. */
+  function keepFocus(change) {
+    const card = focused && focused.closest("[data-id]");
+    const list = card && card.parentElement;
+    const index = list ? [...list.children].indexOf(card) : -1;
+    change();
+    if (!list || document.activeElement !== document.body) return;
+    const next = card.isConnected ? focused
+      : document.querySelector(`[data-id="${CSS.escape(card.dataset.id)}"]`)
+        || list.children[index] || list.lastElementChild;
+    if (!next) return;
+    if (next !== focused) next.tabIndex = -1;
+    next.focus({ preventScroll: !focusRing });
   }
 
   // ---------- rendering ----------
@@ -720,6 +740,13 @@
   };
 
   function wire() {
+    document.addEventListener("focusin", (event) => {
+      focused = event.target;
+      focusRing = focused.matches(":focus-visible");
+    });
+    // Whoever leaves a button with the mouse or Tab doesn't want to be brought back.
+    document.addEventListener("pointerdown", () => { focused = null; });
+    document.addEventListener("keydown", (event) => { if (event.key === "Tab") focused = null; });
     document.addEventListener("pointerdown", judgePress);
     document.addEventListener("click", (event) => {
       const button = event.target.closest("[data-action]");

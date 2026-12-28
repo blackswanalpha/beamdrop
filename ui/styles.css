@@ -160,6 +160,7 @@ input {
 .peers { overflow-y: auto; display: grid; gap: 8px; align-content: start; scrollbar-width: thin; scrollbar-color: var(--rail-line) transparent; }
 .peers:empty { display: none; }
 .peer { padding: 14px; border-radius: 10px; background: var(--rail-raised); outline: 2px solid transparent; outline-offset: -2px; }
+.peer:focus-visible { outline-color: var(--beam-text); }
 .peer.target { background: var(--beam); color: #fff; }
 .peer.target .btn { border-color: #fff; color: #fff; }
 .peer.target .peer-meta { color: #fff; }
