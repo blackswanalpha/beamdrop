@@ -19,12 +19,24 @@
       <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m5.5 12.5 6.5 6.5 6.5-6.5"/></symbol>
       <symbol id="i-stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></symbol>
       <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 2.4 17.5a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4.5M12 17h.01"/></symbol>
+      <!-- Half of the logo. Turned 180 degrees it is the other half. Same path as app-icon.svg. -->
+      <symbol id="i-arrow" viewBox="0 0 48 48"><path d="M8.2 15H24.2V8.4a1.5 1.5 0 0 1 2.5-1.1L41 20.3a1.45 1.45 0 0 1-1 2.5H8.2a1.7 1.7 0 0 1-1.7-1.7V16.7A1.7 1.7 0 0 1 8.2 15Z"/></symbol>
     </svg>
+
+    <!-- Covers the app while it starts, then parts along the gap between the arrows. -->
+    <div class="splash" id="splash" role="img" aria-label="BeamDrop is starting">
+      <div class="splash-half out"><svg viewBox="0 0 48 24"><use href="#i-arrow" width="48" height="48"/></svg></div>
+      <div class="splash-half in">
+        <svg viewBox="0 24 48 24"><use href="#i-arrow" width="48" height="48" transform="rotate(180 24 24)"/></svg>
+        <p class="splash-name">BeamDrop</p>
+        <p class="splash-wait">Getting ready to send and receive</p>
+      </div>
+    </div>
 
     <div class="shell">
       <aside class="rail">
         <div class="brand">
-          <svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="12"/><path d="M12 18h21M27 12l6 6-6 6M36 31H15M21 25l-6 6 6 6"/></svg>
+          <svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="11"/><use class="arrow-out" href="#i-arrow" width="48" height="48"/><use class="arrow-in" href="#i-arrow" width="48" height="48" transform="rotate(180 24 24)"/></svg>
           <h1>BeamDrop</h1>
           <button class="icon-btn" id="settings-btn" type="button" title="Settings" aria-label="Settings"><svg class="icon"><use href="#i-sliders"></use></svg></button>
         </div>

@@ -20,7 +20,7 @@
         "fullscreen": false,
         "center": true,
         "theme": "Light",
-        "backgroundColor": "#ffffff",
+        "backgroundColor": "#2450f0",
         "dragDropEnabled": true
       }
     ],
