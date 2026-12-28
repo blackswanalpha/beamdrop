@@ -5,6 +5,7 @@ src-tauri/gen/
 .DS_Store
 Thumbs.db
 # Installers belong in releases, not in the source
+/build/
 *.exe
 # Update signing keys
 *.key

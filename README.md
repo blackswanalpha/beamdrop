@@ -153,14 +153,16 @@ Build output:
 - `src-tauri\target\release\beamdrop.exe` — the app itself. It needs `WebView2Loader.dll` beside it, so share the installer rather than this file.
 - `src-tauri\target\release\bundle\nsis\BeamDrop_<version>_x64-setup.exe` — the installer to copy to other laptops.
 
+`npm run release` (below) collects its installers in `build\` instead. Git ignores that folder.
+
 ### Publish an update
 
 Installed copies read `latest.json` from the newest GitHub release and check the installer against the public key in `tauri.conf.json`.
 
 1. Once: `npm run release:key` creates the signing key in `%USERPROFILE%\.tauri\beamdrop.key` and puts the public key in `tauri.conf.json`. Commit that file. Back up the private key and its password: without them, installed copies can't be updated any more.
 2. Set the new version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
-3. `npm run release` builds and signs the installer and writes `latest.json` next to it.
-4. Attach both files to a GitHub release tagged `v<version>` and mark it as the latest release.
+3. `npm run release` builds and signs the installer and puts it in `build\` with its signature and `latest.json`.
+4. Attach the installer and `latest.json` to a GitHub release tagged `v<version>` and mark it as the latest release.
 
 Run the Rust test suite (protocol, crypto, manifest scanning and real two-engine transfers over loopback):
 
@@ -198,6 +200,7 @@ BeamDrop/
 │  ├─ capabilities/default.json Tauri permissions
 │  ├─ tauri.conf.json           Window, CSP and NSIS bundle configuration
 │  └─ Cargo.toml
+├─ build/                       Installers of every version (not in Git)
 ├─ scripts/release.mjs          Signing key, signed installer and latest.json
 ├─ docs/screenshot.jpg          Picture used in this README
 ├─ LICENSE                      MIT license

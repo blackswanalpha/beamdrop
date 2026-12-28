@@ -1,12 +1,12 @@
 // Release helper for over-the-air updates.
 //
 //   npm run release:key   create the signing key (once)
-//   npm run release       build the signed installer and latest.json
+//   npm run release       build the signed installer and latest.json into build/
 //
 // Installed copies read latest.json from the newest GitHub release and only
 // install a file that was signed with the private key.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,7 +66,13 @@ function build() {
   });
 
   const name = `BeamDrop_${version}_x64-setup.exe`;
-  const folder = join(process.env.CARGO_TARGET_DIR || join(root, "src-tauri", "target"), "release", "bundle", "nsis");
+  const output = join(process.env.CARGO_TARGET_DIR || join(root, "src-tauri", "target"), "release", "bundle", "nsis");
+  const folder = join(root, "build");
+  mkdirSync(folder, { recursive: true });
+  for (const file of [name, `${name}.sig`]) {
+    copyFileSync(join(output, file), join(folder, file));
+    rmSync(join(output, file));
+  }
   const manifest = {
     version,
     pub_date: new Date().toISOString(),
