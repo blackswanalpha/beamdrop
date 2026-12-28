@@ -73,13 +73,9 @@ fn unique_root_name(name: &str, is_dir: bool, used: &mut HashSet<String>) -> Str
     if used.insert(name.to_lowercase()) {
         return name.to_string();
     }
-    let (stem, ext) = match name.rfind('.') {
-        Some(dot) if !is_dir && dot > 0 => name.split_at(dot),
-        _ => (name, ""),
-    };
     let mut number = 2u32;
     loop {
-        let candidate = format!("{stem} ({number}){ext}");
+        let candidate = numbered_name(name, is_dir, number);
         if used.insert(candidate.to_lowercase()) {
             return candidate;
         }

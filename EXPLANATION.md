@@ -38,7 +38,7 @@ The sender connects over TCP, normally to port 47421, and both sides perform a N
 
 ### 4. Asking
 
-The manifest is sent first. The receiver checks every path and total before showing the offer. Nothing is written to disk until someone presses **Accept**. The receiver then creates a new folder and checks that the disk has enough free space before the sender is told to start.
+The manifest is sent first. The receiver checks every path and total before showing the offer. Nothing is written to disk until someone presses **Accept**. The receiver then opens the folder for that sender, creating it the first time, and checks that the disk has enough free space before the sender is told to start.
 
 ### 5. Streaming
 
@@ -61,7 +61,7 @@ The receiver confirms, and both sides show **Completed** with any skipped files 
 | What happens | Result |
 | --- | --- |
 | A file can't be read | It is skipped and listed. Everything else arrives. |
-| The connection drops | Files already checked are kept. **Send again** resends the whole selection into a new folder. |
+| The connection drops | Files already checked are kept. **Send again** resends the whole selection, with numbered names where they clash. |
 | Either side cancels | Everything from that transfer is deleted on the receiver. |
 | Not enough disk space | The transfer is refused before any data is sent. |
 | Antivirus briefly locks a new file | Renaming it is retried. |
@@ -89,7 +89,7 @@ The app reads a small file, `latest.json`, from the newest GitHub release. If th
 
 - Traffic is encrypted with ChaCha20-Poly1305 after an X25519 key exchange (`Noise_XX_25519_ChaChaPoly_BLAKE2s`).
 - Received paths are treated as hostile. Absolute paths, `..`, drive letters, alternate data streams and reserved Windows names are rejected before anything is written.
-- Every transfer goes into a new folder, so it can't overwrite existing files.
+- A received file or folder never replaces an existing one. If its name is taken, it gets a number.
 
 What it does not protect against:
 

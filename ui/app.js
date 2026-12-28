@@ -421,7 +421,7 @@
     if (t.status === "cancelled") note = `No files were kept on ${sending ? t.peerName : "this laptop"}.`;
     setText(p.note, note);
 
-    // A cancelled transfer deletes its folder; a failed one keeps it if files arrived.
+    // A cancelled transfer deletes its files; a failed one keeps those that arrived.
     const saved = !sending && t.savePath && t.status !== "cancelled";
     p.saved.hidden = !saved;
     if (saved) {

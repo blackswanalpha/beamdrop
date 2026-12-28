@@ -379,7 +379,23 @@ pub fn parse_direct_address(raw: &str) -> Result<std::net::SocketAddr, String> {
     }
 }
 
-/// Make a safe single path component for the per-transfer destination folder.
+/// "name (2).ext" for a name that is already taken, shortened if necessary so it
+/// stays a valid file name.
+pub fn numbered_name(name: &str, is_dir: bool, number: u32) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(dot) if !is_dir && dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let mut stem = stem.to_string();
+    loop {
+        let candidate = format!("{stem} ({number}){ext}");
+        if candidate.encode_utf16().count() <= MAX_COMPONENT_CHARS || stem.pop().is_none() {
+            return candidate;
+        }
+    }
+}
+
+/// Make a safe single path component for the folder of a sending laptop.
 pub fn sanitize_folder_component(raw: &str) -> String {
     let mut out = String::new();
     for ch in raw.chars() {

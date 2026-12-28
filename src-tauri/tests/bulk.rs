@@ -286,18 +286,18 @@ async fn many_transfers_in_both_directions_at_once() {
         } else {
             (&bob, &alice, &to_alice)
         };
-        jobs.push((from, to, send(from, peer, &[docs])));
+        jobs.push((from, to, send(from, peer, &[docs]), format!("Batch {index}")));
     }
-    for (_, to, id) in &jobs {
+    for (_, to, id, _) in &jobs {
         wait_offer(to, id).await;
         to.respond_offer(id, true).unwrap();
     }
-    for (from, to, id) in &jobs {
+    for (from, to, id, name) in &jobs {
         let sent = wait_done(from, id).await;
         let received = wait_done(to, id).await;
         assert_eq!(sent.status, "completed", "{:?}", sent.error);
         assert_eq!(received.status, "completed", "{:?}", received.error);
-        assert_eq!(count_files(Path::new(&received.save_path.unwrap())), 60);
+        assert_eq!(count_files(&Path::new(&received.save_path.unwrap()).join(name)), 60);
     }
     assert!(!alice.has_active_transfers() && !bob.has_active_transfers());
 }
