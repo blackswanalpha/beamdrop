@@ -23,6 +23,8 @@ const READ_AHEAD_BLOCKS: usize = 4;
 /// Extra time on top of the receiver's own offer deadline, so its answer (or
 /// "the offer expired") always arrives before this side gives up.
 const DECISION_GRACE: Duration = Duration::from_secs(60);
+/// How long to wait for the receiver's last word once the user pressed Cancel.
+const LATE_CANCEL_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
 struct ScanFile {
@@ -755,13 +757,21 @@ async fn send_after_handshake(
         ));
     }
     check_remote_control(channel, peer_name).await?;
-    send_frame_reliable(channel, FRAME_COMPLETE, &[], cancel, peer_name).await?;
 
     // --- Wait for final verification -------------------------------------------
+    // A CANCEL sent from here on would only be read after COMPLETE, when the
+    // receiver already has every file. So its answer decides how this ended;
+    // pressing Cancel only shortens the wait for it.
+    if let Err(error) = send_frame_timeout(channel, FRAME_COMPLETE, &[], WRITE_TIMEOUT).await {
+        return Err(send_failure_outcome(channel, &error, peer_name).await);
+    }
     let final_reply = tokio::select! {
         biased;
-        _ = cancel.cancelled() => return Err(Outcome::Cancelled),
         res = recv_frame_timeout(channel, ACK_TIMEOUT) => res,
+        _ = async {
+            cancel.cancelled().await;
+            tokio::time::sleep(LATE_CANCEL_WAIT).await;
+        } => Err(SecurityError::Timeout),
     };
     let (kind, payload) = match final_reply {
         Ok(frame) => frame,
@@ -826,9 +836,9 @@ async fn check_remote_control(
     }
 }
 
-/// Send one frame and wait for it to be handed to the network. On cancellation
-/// the frame gets a short moment to finish: dropping a send mid-frame would
-/// desynchronise the Noise stream and the CANCEL frame wouldn't be understood.
+/// Send one frame and wait for it to be handed to the network, or stop at once
+/// when the user cancels. The CANCEL frame then follows whatever was left of
+/// this one.
 async fn send_frame_reliable(
     channel: &mut SecureChannel,
     kind: u8,
@@ -836,17 +846,10 @@ async fn send_frame_reliable(
     cancel: &CancellationToken,
     peer_name: &str,
 ) -> Result<(), Outcome> {
-    let result = {
-        let send = send_frame_timeout(channel, kind, payload, WRITE_TIMEOUT);
-        tokio::pin!(send);
-        tokio::select! {
-            biased;
-            result = &mut send => result,
-            _ = cancel.cancelled() => match timeout(CANCEL_GRACE, &mut send).await {
-                Ok(result) => result,
-                Err(_) => return Err(Outcome::Cancelled),
-            },
-        }
+    let result = tokio::select! {
+        biased;
+        result = send_frame_timeout(channel, kind, payload, WRITE_TIMEOUT) => result,
+        _ = cancel.cancelled() => return Err(Outcome::Cancelled),
     };
     match result {
         Ok(()) => Ok(()),

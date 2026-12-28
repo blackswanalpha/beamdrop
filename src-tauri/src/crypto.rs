@@ -78,11 +78,15 @@ pub fn decode_public_key(encoded: &str) -> Result<Vec<u8>, SecurityError> {
 /// An authenticated, encrypted frame channel over a TCP stream.
 ///
 /// Every `send`/`recv` exchanges one length-prefixed Noise transport message.
-/// `recv` is cancel-safe: a partly received frame stays in `received`, so the
-/// next `recv` carries on where the dropped one stopped.
+/// Both are cancel-safe: a partly received frame stays in `received` and a
+/// partly sent one in `outgoing`, so the next call carries on where the dropped
+/// one stopped.
 pub struct SecureChannel {
     stream: TcpStream,
     transport: TransportState,
+    /// Encrypted frames, of which the first `sent` bytes are on their way.
+    outgoing: Vec<u8>,
+    sent: usize,
     /// Bytes read from the socket; everything before `consumed` was handled.
     received: Vec<u8>,
     consumed: usize,
@@ -143,6 +147,8 @@ impl SecureChannel {
         Self {
             stream,
             transport,
+            outgoing: Vec::new(),
+            sent: 0,
             received: Vec::new(),
             consumed: 0,
         }
@@ -189,11 +195,22 @@ impl SecureChannel {
         }
         // Length prefix and ciphertext go out in one write, so a small frame
         // never becomes two packets.
-        let mut frame = vec![0u8; 2 + plaintext.len() + 16];
-        let written = self.transport.write_message(plaintext, &mut frame[2..])?;
-        frame[..2].copy_from_slice(&(written as u16).to_be_bytes());
-        frame.truncate(2 + written);
-        self.stream.write_all(&frame).await?;
+        let start = self.outgoing.len();
+        self.outgoing.resize(start + 2 + plaintext.len() + 16, 0);
+        let written = self
+            .transport
+            .write_message(plaintext, &mut self.outgoing[start + 2..])?;
+        self.outgoing[start..start + 2].copy_from_slice(&(written as u16).to_be_bytes());
+        self.outgoing.truncate(start + 2 + written);
+        while self.sent < self.outgoing.len() {
+            // `write` is cancel-safe: if dropped, no bytes were taken.
+            match self.stream.write(&self.outgoing[self.sent..]).await? {
+                0 => return Err(SecurityError::Io(std::io::ErrorKind::WriteZero.into())),
+                written => self.sent += written,
+            }
+        }
+        self.outgoing.clear();
+        self.sent = 0;
         Ok(())
     }
 
@@ -365,6 +382,34 @@ mod tests {
             }
         }
         sender.await.unwrap();
+    }
+
+    /// Pressing Cancel drops a pending `send`; what follows must stay readable.
+    #[tokio::test]
+    async fn dropped_send_never_breaks_the_stream() {
+        let alice = StaticKey::generate().unwrap();
+        let bob = StaticKey::generate().unwrap();
+        let (client, server) = connected_pair().await;
+        let step = Duration::from_secs(5);
+        let receiver = tokio::spawn(async move { SecureChannel::responder(server, &bob, step).await.unwrap() });
+        let mut sender = SecureChannel::initiator(client, &alice, None, step).await.unwrap();
+        let mut receiver = receiver.await.unwrap();
+
+        // Nobody is reading, so at some point a send gets stuck halfway.
+        let body = vec![7u8; 59_000];
+        let mut started = 0;
+        loop {
+            started += 1;
+            if timeout(Duration::from_millis(100), sender.send(&body)).await.is_err() {
+                break;
+            }
+        }
+        let last = tokio::spawn(async move { sender.send(b"cancel").await.map(|()| sender) });
+        for _ in 0..started {
+            assert!(receiver.recv().await.unwrap() == body);
+        }
+        assert_eq!(receiver.recv().await.unwrap(), b"cancel");
+        last.await.unwrap().unwrap();
     }
 
     #[tokio::test]

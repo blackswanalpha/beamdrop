@@ -175,6 +175,6 @@ pub(super) async fn send_error_best_effort(channel: &mut SecureChannel, message:
 
 /// Send a CANCEL frame, ignoring failures (best effort on teardown paths).
 pub(super) async fn send_cancel_best_effort(channel: &mut SecureChannel) {
-    let _ = send_frame_timeout(channel, crate::protocol::FRAME_CANCEL, &[], Duration::from_millis(1500))
-        .await;
+    // The rest of a frame that Cancel interrupted goes out first.
+    let _ = send_frame_timeout(channel, crate::protocol::FRAME_CANCEL, &[], Duration::from_secs(5)).await;
 }
