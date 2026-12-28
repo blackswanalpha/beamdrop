@@ -241,9 +241,14 @@
     renderUpdate(offers.length + live.length > 0);
 
     sync($("peers"), peers, "tpl-peer", patchPeer);
+    const searching = local.discoveryPort > 0; // 0 if discovery couldn't start
     $("searching").hidden = peers.length > 0;
+    $("searching").querySelector("i").hidden = !searching;
+    setText($("searching").querySelector("span"), searching
+      ? "Searching your Wi-Fi. Open BeamDrop on the other laptop."
+      : "BeamDrop can't search for devices right now. Enter the other device's direct address below.");
 
-    renderIdle(peers, offers.length + live.length === 0, done.length > 0);
+    renderIdle(peers, searching, offers.length + live.length === 0, done.length > 0);
     sync($("offers"), offers, "tpl-offer", patchOffer);
     sync($("live"), live, "tpl-live", patchLive);
     sync($("rows"), done, "tpl-row", patchRow);
@@ -279,7 +284,7 @@
     $("update-install-btn").disabled = busy;
   }
 
-  function renderIdle(peers, visible, compact) {
+  function renderIdle(peers, searching, visible, compact) {
     const idle = $("idle");
     idle.hidden = !visible;
     setClass(idle, compact ? "idle small" : "idle");
@@ -291,6 +296,9 @@
     } else if (peers.length > 1) {
       title = "Drop files onto a laptop to send them";
       text = `${number(peers.length)} laptops are ready to receive. Whole folders keep their structure, however many documents they hold.`;
+    } else if (!searching) {
+      title = "Enter the other device's direct address";
+      text = "BeamDrop can't find devices by itself right now. Connect both to the same Wi-Fi, open BeamDrop on the other one, and type the address below its name into the field at the bottom left.";
     }
     setText($("idle-title"), title);
     setText($("idle-text"), text);
