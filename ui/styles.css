@@ -250,7 +250,7 @@ input {
 .live header > div { flex: 1; }
 .live header .btn { min-width: 116px; }
 .live h2 { font: 600 18px/1.35 var(--display); overflow-wrap: anywhere; }
-.live-total { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.live-total { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin-top: 2px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .live-total b { font: 650 56px/1.1 var(--display); letter-spacing: -.035em; }
 .live-total span { font-size: 18px; color: var(--muted); }
 .live-total.words b { font-size: 28px; line-height: 1.3; letter-spacing: -.02em; }

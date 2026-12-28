@@ -15,7 +15,7 @@
   const invoke = tauri.core && tauri.core.invoke;
   const $ = (id) => document.getElementById(id);
 
-  const ACTIVE = new Set(["preparing", "waiting", "transferring"]);
+  const ACTIVE = new Set(["preparing", "connecting", "waiting", "transferring"]);
   const PLATFORM = { windows: "Windows", macos: "macOS", linux: "Linux" };
 
   const SPLASH_MS = 1200; // shortest time the splash is up, counted from page load
@@ -385,32 +385,38 @@
     p.decline.disabled = busy;
   }
 
-  function percent(t) {
-    if (!t.totalBytes) return t.filesCount ? Math.floor((t.filesDone / t.filesCount) * 100) : 0;
-    return Math.min(100, Math.floor((t.bytesTransferred / t.totalBytes) * 100));
+  /** From 0 to 1. Empty files count one by one, and empty folders need no time at all. */
+  function progress(t) {
+    if (t.totalBytes) return Math.min(1, t.bytesTransferred / t.totalBytes);
+    return t.filesCount ? (t.filesDone + t.skippedCount) / t.filesCount : 1;
   }
+  const percent = (t) => Math.floor(progress(t) * 100);
 
   function patchLive(node, p, t) {
     const sending = t.direction === "send";
     const running = t.status === "transferring";
     const stopping = cancelling.has(t.id);
+    const allSent = sending && running && progress(t) === 1;
     setText(p.title, sending ? `Sending to ${t.peerName}` : `Receiving from ${t.peerName}`);
     setText(p.cancel, stopping ? "Cancelling…" : "Cancel");
     p.cancel.disabled = stopping;
 
     let readout = `${percent(t)}%`;
     if (t.status === "preparing") readout = sending ? "Reading the selected files" : "Preparing the folder";
+    if (t.status === "connecting") readout = `Connecting to ${t.peerName}`;
     if (t.status === "waiting") readout = "Waiting for them to accept";
     setText(p.readout, readout);
     setClass(p.total, running ? "live-total" : "live-total words");
     const speed = running ? t.speedBps : 0;
     const remaining = t.totalBytes - t.bytesTransferred;
-    setText(p.left, speed > 0 && remaining > 0 ? `${timeLeft(remaining / speed)} left` : "");
+    let left = speed > 0 && remaining > 0 ? `${timeLeft(remaining / speed)} left` : "";
+    if (allSent) left = `Waiting for ${t.peerName} to finish saving`;
+    setText(p.left, left);
 
     setClass(p.bar, running ? "bar" : "bar waiting");
     if (running) {
       setAttr(p.bar, "aria-valuenow", String(percent(t)));
-      const scale = `scaleX(${(t.totalBytes ? Math.min(1, t.bytesTransferred / t.totalBytes) : percent(t) / 100).toFixed(4)})`;
+      const scale = `scaleX(${progress(t).toFixed(4)})`;
       if (p.fill.style.transform !== scale) p.fill.style.transform = scale;
     } else {
       p.bar.removeAttribute("aria-valuenow");
@@ -432,7 +438,7 @@
     }
     setText(p.files, running ? `${number(t.filesDone)} of ${number(t.filesCount)}` : number(t.filesCount));
     setText(p.data, running ? `${bytes(t.bytesTransferred)} of ${bytes(t.totalBytes)}` : bytes(t.totalBytes));
-    p.speedBox.hidden = !running;
+    p.speedBox.hidden = !running || allSent;
     setText(p.speed, speed > 0 ? `${bytes(speed)}/s` : "Measuring");
 
     p.skipping.hidden = !t.skippedCount;
@@ -482,7 +488,8 @@
 
     let note = "";
     if (t.status === "failed") note = t.error || "The transfer stopped unexpectedly.";
-    if (t.status === "cancelled") note = `No files were kept on ${sending ? t.peerName : "this laptop"}.`;
+    // Some files may have been impossible to delete.
+    if (t.status === "cancelled") note = t.error || `No files were kept on ${sending ? t.peerName : "this laptop"}.`;
     setText(p.note, note);
 
     // A cancelled transfer deletes its files; a failed one keeps those that arrived.
