@@ -5,7 +5,7 @@ use super::wire::*;
 use super::*;
 use crate::crypto::{SecureChannel, SecurityError};
 use crate::protocol::*;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use std::collections::{HashMap, HashSet};
@@ -445,9 +445,47 @@ enum ReceiveEnd {
 }
 
 struct ActiveFile {
-    file: File,
+    part: Part,
     hasher: blake3::Hasher,
     received: u64,
+}
+
+/// Where a file is until all of it has arrived and its checksum fits.
+enum Part {
+    Disk(File),
+    Memory(Vec<u8>),
+}
+
+impl Part {
+    async fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
+        match self {
+            Part::Disk(file) => file.write_all(data).await,
+            Part::Memory(bytes) => {
+                bytes.extend_from_slice(data);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A file that arrived in full and only needs its real name.
+enum Complete {
+    Disk(PathBuf),
+    Memory(Vec<u8>),
+}
+
+/// A rename in Android's shared storage changes the file's date on the disk to
+/// the current time, but Android keeps showing the old date until it forgets the
+/// file. `SavedFile` would then take it for one that the user has changed.
+const RENAME_LOSES_DATE: bool = cfg!(target_os = "android");
+
+/// Android keeps an index of every name in the shared storage, so a temporary
+/// file and its rename take about six times as long there as one new file. With
+/// thousands of small files that is most of the transfer, so they are written
+/// once, under their real name. Other systems rename quickly, and there a
+/// temporary file keeps a crash from leaving half a file that looks finished.
+fn waits_in_memory(size: u64) -> bool {
+    cfg!(target_os = "android") && size <= 1024 * 1024
 }
 
 /// The offer ended without a transfer: the sender left or time ran out. If the
@@ -672,7 +710,8 @@ impl Destination {
     fn create_folder(&mut self, dir: &Path) -> std::io::Result<()> {
         let (name, key) = root_of(dir);
         if !self.roots.contains_key(&key) {
-            let root = claim_name(&self.folder, &name, true, |path| std::fs::create_dir(path))?;
+            let (root, ()) =
+                claim_name(&self.folder, &name, true, |path| std::fs::create_dir(path))?;
             self.dirs.push(root.clone());
             self.roots.insert(key, root);
         }
@@ -705,7 +744,12 @@ impl Destination {
 
     /// Give a finished file its real name, or a numbered one if the user already
     /// has a file with that name there.
-    async fn save(&mut self, part: PathBuf, rel: &Path) -> std::io::Result<()> {
+    async fn save(
+        &mut self,
+        file: Complete,
+        modified: Option<SystemTime>,
+        rel: &Path,
+    ) -> std::io::Result<()> {
         let folder = match rel.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => self.locate(parent),
             _ => self.folder.clone(),
@@ -715,7 +759,29 @@ impl Destination {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let saved = tokio::task::spawn_blocking(move || {
-            let path = claim_name(&folder, &name, false, |path| move_to_new(&part, path))?;
+            let path = match file {
+                Complete::Disk(part) => {
+                    let (path, ()) =
+                        claim_name(&folder, &name, false, |path| move_to_new(&part, path))?;
+                    if RENAME_LOSES_DATE {
+                        if let Ok(file) = std::fs::File::options().write(true).open(&path) {
+                            let _ = file.set_modified(modified.unwrap_or_else(SystemTime::now));
+                        }
+                    }
+                    path
+                }
+                Complete::Memory(bytes) => {
+                    let (path, mut file) =
+                        claim_name(&folder, &name, false, |path| std::fs::File::create_new(path))?;
+                    if let Err(error) = file.write_all(&bytes) {
+                        drop(file);
+                        let _ = std::fs::remove_file(&path);
+                        return Err(error);
+                    }
+                    let _ = file.set_modified(modified.unwrap_or_else(SystemTime::now));
+                    path
+                }
+            };
             let stamp = Stamp::of(&path)?;
             Ok::<_, std::io::Error>(SavedFile { path, stamp })
         })
@@ -839,12 +905,12 @@ pub(super) fn remove_leftovers(downloads: &Path, started: SystemTime) {
 
 /// Create `name` in `folder`, or "name (2)", "name (3)", ... if it is taken.
 /// `create` must fail when the path already exists.
-fn claim_name(
+fn claim_name<T>(
     folder: &Path,
     name: &str,
     is_dir: bool,
-    create: impl Fn(&Path) -> std::io::Result<()>,
-) -> std::io::Result<PathBuf> {
+    create: impl Fn(&Path) -> std::io::Result<T>,
+) -> std::io::Result<(PathBuf, T)> {
     let mut number = 1u32;
     loop {
         let path = if number == 1 {
@@ -853,7 +919,7 @@ fn claim_name(
             folder.join(&*disk_name(&numbered_name(name, is_dir, number)))
         };
         match create(&path) {
-            Ok(()) => return Ok(path),
+            Ok(created) => return Ok((path, created)),
             // Windows can report a taken name as "access denied".
             Err(error)
                 if number < 100_000
@@ -882,13 +948,17 @@ fn human_size(bytes: u64) -> String {
     format!("{value:.1} TB")
 }
 
-async fn open_part_file(tmp_dir: &Path, index: usize) -> Result<File, String> {
+async fn open_part(tmp_dir: &Path, index: usize, size: u64) -> Result<Part, String> {
+    if waits_in_memory(size) {
+        return Ok(Part::Memory(Vec::new()));
+    }
     let part_path = tmp_dir.join(format!("{index}.part"));
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&part_path)
         .await
+        .map(Part::Disk)
         .map_err(|error| format!("BeamDrop couldn't create a file on disk: {error}. Check that the download folder has enough free space."))
 }
 
@@ -943,10 +1013,10 @@ async fn receive_files(
                     );
                 };
                 if active.is_none() {
-                    match open_part_file(&tmp_dir, file_index).await {
-                        Ok(file) => {
+                    match open_part(&tmp_dir, file_index, expected.size).await {
+                        Ok(part) => {
                             active = Some(ActiveFile {
-                                file,
+                                part,
                                 hasher: blake3::Hasher::new(),
                                 received: 0,
                             })
@@ -961,7 +1031,7 @@ async fn receive_files(
                         "\"{display}\" is larger than the sender announced. The transfer was stopped."
                     ));
                 }
-                if let Err(error) = current.file.write_all(&payload).await {
+                if let Err(error) = current.part.write(&payload).await {
                     return ReceiveEnd::Failed(format!(
                         "Couldn't write \"{display}\" to disk: {error}. Check that the download folder has enough free space."
                     ));
@@ -980,9 +1050,9 @@ async fn receive_files(
                 let display = &offer.files[file_index].path;
                 let current = match active.take() {
                     Some(current) => current,
-                    None => match open_part_file(&tmp_dir, file_index).await {
-                        Ok(file) => ActiveFile {
-                            file,
+                    None => match open_part(&tmp_dir, file_index, expected.size).await {
+                        Ok(part) => ActiveFile {
+                            part,
                             hasher: blake3::Hasher::new(),
                             received: 0,
                         },
@@ -1004,23 +1074,27 @@ async fn receive_files(
                         "\"{display}\" didn't arrive intact (checksum mismatch). The file may have changed while it was being sent; try again."
                     ));
                 }
-                let ActiveFile { mut file, .. } = current;
-                if let Err(error) = file.flush().await {
-                    return ReceiveEnd::Failed(format!(
-                        "Couldn't finish writing \"{display}\" to disk: {error}"
-                    ));
-                }
                 // Keep the document's own date. Not worth failing a transfer for.
-                let file = file.into_std().await;
-                if let Some(time) = expected
+                let modified = expected
                     .modified
-                    .and_then(|ms| UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
-                {
-                    let _ = file.set_modified(time);
-                }
-                drop(file);
-                let part_path = tmp_dir.join(format!("{file_index}.part"));
-                if let Err(error) = destination.save(part_path, &expected.rel).await {
+                    .and_then(|ms| UNIX_EPOCH.checked_add(Duration::from_millis(ms)));
+                let complete = match current.part {
+                    Part::Memory(bytes) => Complete::Memory(bytes),
+                    Part::Disk(mut file) => {
+                        if let Err(error) = file.flush().await {
+                            return ReceiveEnd::Failed(format!(
+                                "Couldn't finish writing \"{display}\" to disk: {error}"
+                            ));
+                        }
+                        let file = file.into_std().await;
+                        if let Some(time) = modified {
+                            let _ = file.set_modified(time);
+                        }
+                        drop(file);
+                        Complete::Disk(tmp_dir.join(format!("{file_index}.part")))
+                    }
+                };
+                if let Err(error) = destination.save(complete, modified, &expected.rel).await {
                     return ReceiveEnd::Failed(format!(
                         "Couldn't finish saving \"{display}\": {error}"
                     ));
@@ -1039,10 +1113,12 @@ async fn receive_files(
                         "The sender sent an unexpected message during the transfer.".to_string(),
                     );
                 };
-                if let Some(ActiveFile { file, received, .. }) = active.take() {
+                if let Some(ActiveFile { part, received, .. }) = active.take() {
                     total_received -= received;
-                    drop(file.into_std().await);
-                    let _ = fs::remove_file(tmp_dir.join(format!("{file_index}.part"))).await;
+                    if let Part::Disk(file) = part {
+                        drop(file.into_std().await);
+                        let _ = fs::remove_file(tmp_dir.join(format!("{file_index}.part"))).await;
+                    }
                 }
                 inner.file_skipped(
                     transfer_id,
@@ -1070,5 +1146,33 @@ async fn receive_files(
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_file_held_in_memory_is_saved_like_any_other() {
+        let folder = std::env::temp_dir().join(format!("beamdrop-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("notes.txt"), "from the user").unwrap();
+        let date = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        let mut destination = Destination::new(folder.clone());
+
+        for (rel, bytes) in [("notes.txt", "from the sender"), ("empty.txt", "")] {
+            let file = Complete::Memory(bytes.into());
+            destination.save(file, Some(date), Path::new(rel)).await.unwrap();
+        }
+
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+        assert_eq!(read("notes.txt"), "from the user");
+        assert_eq!(read("notes (2).txt"), "from the sender");
+        assert_eq!(read("empty.txt"), "");
+        let saved = std::fs::metadata(folder.join("notes (2).txt")).unwrap();
+        assert_eq!(saved.modified().unwrap(), date);
+        assert_eq!(destination.count_kept().await, 2);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
