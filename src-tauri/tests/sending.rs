@@ -390,6 +390,7 @@ async fn file_rewritten_while_sending_is_skipped() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_skipped_during_the_scan_are_listed_on_both_sides() {
     use std::os::unix::fs::PermissionsExt;
@@ -419,6 +420,7 @@ async fn files_skipped_during_the_scan_are_listed_on_both_sides() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn links_and_special_files_in_a_folder_are_listed_as_skipped() {
     let root = TestDir::new("silent");
@@ -455,6 +457,7 @@ async fn links_and_special_files_in_a_folder_are_listed_as_skipped() {
 }
 
 /// One file becomes a named pipe while the offer waits.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn file_replaced_by_a_pipe_does_not_stop_the_rest() {
     let root = TestDir::new("fifo");

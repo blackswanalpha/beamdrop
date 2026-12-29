@@ -572,5 +572,7 @@ async fn edge_cases() {
     assert_eq!(cases.len(), 66);
     cases.extend(situations());
     let names = cases.iter().enumerate().map(|(index, (name, _))| format!("edge-{index:03} {name}")).collect();
-    run_all("edge_cases", 100, names, move |index| (cases[index].1)()).await;
+    // 10 situations need links, pipes or names that only Unix allows.
+    let expected = if cfg!(unix) { 100 } else { 100 - 10 };
+    run_all("edge_cases", expected, names, move |index| (cases[index].1)()).await;
 }
