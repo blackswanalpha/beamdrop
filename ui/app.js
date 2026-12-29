@@ -6,6 +6,7 @@
  *  - At most one render per animation frame.
  *  - Elements are created once per item and then patched, never rebuilt, so
  *    buttons stay clickable, focus stays put, and animations don't restart.
+ *  - A button that a render has just put somewhere ignores presses for a moment.
  */
 (() => {
   "use strict";
@@ -14,11 +15,12 @@
   const invoke = tauri.core && tauri.core.invoke;
   const $ = (id) => document.getElementById(id);
 
-  const ACTIVE = new Set(["preparing", "waiting", "transferring"]);
-  const PLATFORM = { windows: "Windows", macos: "macOS", linux: "Linux" };
+  const ACTIVE = new Set(["preparing", "connecting", "waiting", "transferring"]);
+  const PLATFORM = { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android" };
 
   const SPLASH_MS = 1200; // shortest time the splash is up, counted from page load
   const SPLASH_LEAVE_MS = 560; // a little over the .splash-half transition
+  const SETTLE_MS = 500; // longer than it takes to stop a press, or to double-click
 
   let shown = null;
   let update = { revision: -1, status: "idle" };
@@ -29,11 +31,19 @@
   const busyOffers = new Set();
   const cancelling = new Set();
   const retrying = new Set();
+  const movedAt = new WeakMap(); // card button -> when it last appeared or moved
+  let tooSoon = false; // whether the last press came before its button had settled
+  let lastPress = null; // action of the last press that counted
+  let focused = null; // what the person last moved the focus to
+  let focusRing = false; // whether they did it with the keyboard
   let dragTarget = null;
 
   // ---------- formatting ----------
   const number = (value) => Number(value || 0).toLocaleString();
   const files = (count) => `${number(count)} ${count === 1 ? "file" : "files"}`;
+
+  /** What arrived. An offer may hold nothing but empty folders. */
+  const delivered = (t) => (t.filesDone ? files(t.filesDone) : t.filesCount ? "No files" : "Empty folders");
 
   function bytes(value) {
     let n = Number(value) || 0;
@@ -70,12 +80,19 @@
   const fileName = (path) => String(path || "").split("/").pop();
   const errorText = (error) => (typeof error === "string" ? error : (error && error.message) || "Something went wrong.");
 
+  /** Text to show, without the characters that reverse the letters after them.
+   * They make "exe.gpj" read as "jpg.exe", and names come from other devices.
+   * Everything written to the page goes through this. Commands get the real name. */
+  const plain = (text) => String(text).replace(/[\u202A-\u202E\u2066-\u2069]/g, "");
+
   // ---------- patching the page ----------
   function setText(node, value) {
-    if (node.textContent !== value) node.textContent = value;
+    const text = plain(value);
+    if (node.textContent !== text) node.textContent = text;
   }
   function setAttr(node, name, value) {
-    if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+    const text = plain(value);
+    if (node.getAttribute(name) !== text) node.setAttribute(name, text);
   }
   function setClass(node, value) {
     if (node.className !== value) node.className = value;
@@ -108,7 +125,7 @@
       const li = document.createElement("li");
       cells.forEach((cell) => {
         const span = document.createElement("span");
-        span.textContent = cell;
+        span.textContent = plain(cell);
         li.append(span);
       });
       return li;
@@ -130,7 +147,7 @@
     renderQueued = true;
     requestAnimationFrame(() => {
       renderQueued = false;
-      if (shown) render(shown);
+      if (shown) draw();
     });
   }
 
@@ -143,9 +160,9 @@
       if (!ACTIVE.has(t.status)) cancelling.delete(t.id);
       if (first || !before || before === t.status) continue;
       if (t.status === "completed" && t.direction === "receive") {
-        toast(`${files(t.filesDone)} from ${t.peerName} saved.`, "", ["Open folder", () => openPath(t.savePath)]);
+        toast(`${delivered(t)} from ${t.peerName} saved.`, "", ["Open folder", () => openPath(t.savePath)]);
       } else if (t.status === "completed") {
-        toast(`${t.peerName} received ${files(t.filesDone)}.`);
+        toast(`${t.peerName} received ${delivered(t).toLowerCase()}.`);
       } else if (t.status === "failed") {
         toast(t.direction === "send" ? `Sending to ${t.peerName} failed.` : `Receiving from ${t.peerName} failed.`, "error");
       }
@@ -160,6 +177,55 @@
     return result;
   }
 
+  // ---------- steady buttons ----------
+  // A render can slide a button under a press that was meant for another one,
+  // such as Accept to where Cancel was. Accepting files must never happen that way.
+  const cardButtons = () => [...document.querySelectorAll("[data-action]")];
+
+  function place(button) {
+    const { left, top } = button.getBoundingClientRect();
+    return `${left} ${top}`;
+  }
+
+  function unsettle(buttons) {
+    buttons.forEach((button) => movedAt.set(button, performance.now()));
+  }
+
+  function draw() {
+    const before = new Map(cardButtons().map((button) => [button, place(button)]));
+    keepFocus(() => render(shown));
+    unsettle(cardButtons().filter((button) => before.get(button) !== place(button)));
+  }
+
+  function judgePress(event) {
+    const button = event.target.closest("[data-action]");
+    const action = button && button.dataset.action;
+    // Quick presses on the × of finished rows are meant for one row after another.
+    const nextRow = action === "dismiss-transfer" && lastPress === action;
+    tooSoon = Boolean(button) && !nextRow && performance.now() - movedAt.get(button) < SETTLE_MS;
+    lastPress = tooSoon ? null : action;
+    // Someone clicking impatiently has to stop first.
+    if (tooSoon) unsettle([button]);
+  }
+
+  // ---------- focus ----------
+  /** Focus is lost when its card is moved or removed, or its button is disabled for
+   * a while. Put it back, or on the card that comes next. That is the card and not
+   * a button in it, so that Enter pressed twice can't answer or cancel anything else.
+   * After the last card it goes to the part of the window that the card was in. */
+  function keepFocus(change) {
+    const card = focused && focused.closest("[data-id]");
+    const list = card && card.parentElement;
+    const index = list ? [...list.children].indexOf(card) : -1;
+    change();
+    if (!list || document.activeElement !== document.body) return;
+    const next = card.isConnected ? focused
+      : document.querySelector(`[data-id="${CSS.escape(card.dataset.id)}"]`)
+        || list.children[index] || list.lastElementChild || list.closest(".nearby, .stage");
+    if (next !== focused) next.tabIndex = -1;
+    next.focus({ preventScroll: !focusRing });
+  }
+
   // ---------- rendering ----------
   function render(state) {
     const { local, peers, transfers } = state;
@@ -168,25 +234,34 @@
     const done = transfers.filter((t) => !ACTIVE.has(t.status)).sort((a, b) => b.finishedAt - a.finishedAt);
 
     const title = offers.length
-      ? `${offers[0].fromName} wants to send files – BeamDrop`
+      ? `${plain(offers[0].fromName)} wants to send files – BeamDrop`
       : live.length === 1 && live[0].status === "transferring" ? `${percent(live[0])}% – BeamDrop` : "BeamDrop";
     if (document.title !== title) document.title = title;
 
     setText($("local-name"), local.name);
-    setText($("local-address"), local.directAddress);
+    setText($("local-address"), reachableAt(local));
+    $("copy-address-btn").disabled = !local.addresses.length;
     showBanner(state.warning);
     renderUpdate(offers.length + live.length > 0);
 
     sync($("peers"), peers, "tpl-peer", patchPeer);
+    const searching = local.discoveryPort > 0; // 0 if discovery couldn't start
     $("searching").hidden = peers.length > 0;
+    $("searching").querySelector("i").hidden = !searching;
+    setText($("searching").querySelector("span"), searching
+      ? "Searching your Wi-Fi. Open BeamDrop on the other laptop."
+      : "BeamDrop can't search for devices right now. Enter the other device's direct address below.");
 
-    renderIdle(peers, offers.length + live.length === 0, done.length > 0);
+    renderIdle(peers, searching, offers.length + live.length === 0, done.length > 0);
     sync($("offers"), offers, "tpl-offer", patchOffer);
     sync($("live"), live, "tpl-live", patchLive);
     sync($("rows"), done, "tpl-row", patchRow);
     $("history").hidden = done.length === 0;
     if ($("settings").open) renderSettings(local);
   }
+
+  /** Without a network the engine reports 127.0.0.1, which is of no use on another device. */
+  const reachableAt = (local) => (local.addresses.length ? local.directAddress : "No network");
 
   function showBanner(message) {
     setText($("banner").querySelector("span"), message || "");
@@ -216,7 +291,7 @@
     $("update-install-btn").disabled = busy;
   }
 
-  function renderIdle(peers, visible, compact) {
+  function renderIdle(peers, searching, visible, compact) {
     const idle = $("idle");
     idle.hidden = !visible;
     setClass(idle, compact ? "idle small" : "idle");
@@ -228,6 +303,9 @@
     } else if (peers.length > 1) {
       title = "Drop files onto a laptop to send them";
       text = `${number(peers.length)} laptops are ready to receive. Whole folders keep their structure, however many documents they hold.`;
+    } else if (!searching) {
+      title = "Enter the other device's direct address";
+      text = "BeamDrop can't find devices by itself right now. Connect both to the same Wi-Fi, open BeamDrop on the other one, and type the address below its name into the field at the bottom left.";
     }
     setText($("idle-title"), title);
     setText($("idle-text"), text);
@@ -253,12 +331,13 @@
   function element(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
+    if (text !== undefined) node.textContent = plain(text);
     return node;
   }
 
   /** The type badge for a file, and its name split so that only the start is shortened. */
   function fileLabel(name) {
+    name = plain(name);
     const dot = name.lastIndexOf(".");
     const ext = dot > 0 && name.length - dot <= 6 ? name.slice(dot + 1) : "";
     const kind = KINDS[ext.toLowerCase()];
@@ -278,7 +357,7 @@
     const parts = fileLabel(name);
     li.append(element("span", parts.className, parts.type));
     const label = element("span", "name");
-    label.title = name;
+    label.title = plain(name);
     label.append(element("span", "", parts.start), element("span", "", parts.end));
     li.append(label, element("span", "size", bytes(size)));
     return li;
@@ -310,7 +389,10 @@
   function patchOffer(node, p, offer) {
     const busy = busyOffers.has(offer.id);
     setText(p.title, `${offer.fromName} wants to send`);
-    setText(p.total, `${files(offer.filesCount)}, ${bytes(offer.totalBytes)}`);
+    setText(p.total, offer.filesCount || !offer.dirsCount
+      ? `${files(offer.filesCount)}, ${bytes(offer.totalBytes)}`
+      : `${number(offer.dirsCount)} empty ${offer.dirsCount === 1 ? "folder" : "folders"}`);
+    p.files.hidden = !offer.filesCount;
     if (p.files.dataset.key !== offer.id) {
       p.files.dataset.key = offer.id;
       p.files.replaceChildren(...offerFiles(offer));
@@ -324,32 +406,38 @@
     p.decline.disabled = busy;
   }
 
-  function percent(t) {
-    if (!t.totalBytes) return t.filesCount ? Math.floor((t.filesDone / t.filesCount) * 100) : 0;
-    return Math.min(100, Math.floor((t.bytesTransferred / t.totalBytes) * 100));
+  /** From 0 to 1. Empty files count one by one, and empty folders need no time at all. */
+  function progress(t) {
+    if (t.totalBytes) return Math.min(1, t.bytesTransferred / t.totalBytes);
+    return t.filesCount ? (t.filesDone + t.skippedCount) / t.filesCount : 1;
   }
+  const percent = (t) => Math.floor(progress(t) * 100);
 
   function patchLive(node, p, t) {
     const sending = t.direction === "send";
     const running = t.status === "transferring";
     const stopping = cancelling.has(t.id);
+    const allSent = sending && running && progress(t) === 1;
     setText(p.title, sending ? `Sending to ${t.peerName}` : `Receiving from ${t.peerName}`);
     setText(p.cancel, stopping ? "Cancelling…" : "Cancel");
     p.cancel.disabled = stopping;
 
     let readout = `${percent(t)}%`;
     if (t.status === "preparing") readout = sending ? "Reading the selected files" : "Preparing the folder";
+    if (t.status === "connecting") readout = `Connecting to ${t.peerName}`;
     if (t.status === "waiting") readout = "Waiting for them to accept";
     setText(p.readout, readout);
     setClass(p.total, running ? "live-total" : "live-total words");
     const speed = running ? t.speedBps : 0;
     const remaining = t.totalBytes - t.bytesTransferred;
-    setText(p.left, speed > 0 && remaining > 0 ? `${timeLeft(remaining / speed)} left` : "");
+    let left = speed > 0 && remaining > 0 ? `${timeLeft(remaining / speed)} left` : "";
+    if (allSent) left = `Waiting for ${t.peerName} to finish saving`;
+    setText(p.left, left);
 
     setClass(p.bar, running ? "bar" : "bar waiting");
     if (running) {
       setAttr(p.bar, "aria-valuenow", String(percent(t)));
-      const scale = `scaleX(${(t.totalBytes ? Math.min(1, t.bytesTransferred / t.totalBytes) : percent(t) / 100).toFixed(4)})`;
+      const scale = `scaleX(${progress(t).toFixed(4)})`;
       if (p.fill.style.transform !== scale) p.fill.style.transform = scale;
     } else {
       p.bar.removeAttribute("aria-valuenow");
@@ -371,7 +459,7 @@
     }
     setText(p.files, running ? `${number(t.filesDone)} of ${number(t.filesCount)}` : number(t.filesCount));
     setText(p.data, running ? `${bytes(t.bytesTransferred)} of ${bytes(t.totalBytes)}` : bytes(t.totalBytes));
-    p.speedBox.hidden = !running;
+    p.speedBox.hidden = !running || allSent;
     setText(p.speed, speed > 0 ? `${bytes(speed)}/s` : "Measuring");
 
     p.skipping.hidden = !t.skippedCount;
@@ -397,17 +485,16 @@
     if (t.status === "cancelled") return [`${action} was cancelled`, "#i-stop"];
     // Also the outcome of an offer that nobody answered in time.
     if (t.status === "declined") return [`${t.peerName} didn't accept your files`, "#i-stop"];
-    const count = t.filesDone ? files(t.filesDone) : "No files";
     return sending
-      ? [`${count} sent to ${t.peerName}`, "#i-up"]
-      : [`${count} received from ${t.peerName}`, "#i-down"];
+      ? [`${delivered(t)} sent to ${t.peerName}`, "#i-up"]
+      : [`${delivered(t)} received from ${t.peerName}`, "#i-down"];
   }
 
   function patchRow(node, p, t) {
     const sending = t.direction === "send";
     const done = t.status === "completed";
     const [title, icon] = outcome(t);
-    setClass(node, done && !t.filesDone ? "row" : `row ${t.status}`);
+    setClass(node, done && t.filesCount && !t.filesDone ? "row" : `row ${t.status}`);
     setAttr(p.icon, "href", icon);
     setText(p.title, title);
 
@@ -421,7 +508,8 @@
 
     let note = "";
     if (t.status === "failed") note = t.error || "The transfer stopped unexpectedly.";
-    if (t.status === "cancelled") note = `No files were kept on ${sending ? t.peerName : "this laptop"}.`;
+    // Some files may have been impossible to delete.
+    if (t.status === "cancelled") note = t.error || `No files were kept on ${sending ? t.peerName : "this laptop"}.`;
     setText(p.note, note);
 
     // A cancelled transfer deletes its files; a failed one keeps those that arrived.
@@ -444,7 +532,7 @@
 
   function renderSettings(local) {
     setText($("settings-download-dir"), local.downloadDir);
-    setText($("info-address"), local.directAddress);
+    setText($("info-address"), reachableAt(local));
     const others = local.addresses.filter((ip) => !local.directAddress.startsWith(`${ip}:`));
     $("info-others-row").hidden = others.length === 0;
     setText($("info-others"), others.map((ip) => `${ip}:${local.tcpPort}`).join(", "));
@@ -468,19 +556,29 @@
     const node = document.createElement("div");
     node.className = `toast ${kind}`;
     const span = document.createElement("span");
-    span.textContent = text;
+    span.textContent = plain(text);
     node.append(span);
     if (action) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = action[0];
-      button.addEventListener("click", () => { node.remove(); action[1](); });
+      button.addEventListener("click", () => { removeToast(node); action[1](); });
       node.append(button);
     }
     const stack = $("toasts");
     stack.append(node);
-    while (stack.children.length > 3) stack.firstElementChild.remove();
-    setTimeout(() => node.remove(), action || kind ? 8000 : 5000);
+    while (stack.children.length > 3) removeToast(stack.firstElementChild);
+    setTimeout(() => removeToast(node), action || kind ? 8000 : 5000);
+  }
+
+  /** A press meant for the message must not reach a button that was below it. */
+  function removeToast(node) {
+    const toast = node.getBoundingClientRect();
+    node.remove();
+    unsettle(cardButtons().filter((button) => {
+      const { left, right, top, bottom } = button.getBoundingClientRect();
+      return left < toast.right && right > toast.left && top < toast.bottom && bottom > toast.top;
+    }));
   }
 
   // ---------- actions ----------
@@ -552,7 +650,7 @@
       await call("add_manual_peer", { address: input.value.trim() });
       input.value = "";
     } catch (problem) {
-      error.textContent = errorText(problem);
+      setText(error, errorText(problem));
       error.hidden = false;
       input.focus();
     }
@@ -573,6 +671,8 @@
     if (!shown) return;
     $("settings-name").value = shown.local.name;
     $("name-error").hidden = true;
+    $("folder-error").hidden = true;
+    $("updates-error").hidden = true;
     renderSettings(shown.local);
     if (!$("settings").open) $("settings").showModal();
     if (focusName) $("settings-name").select();
@@ -586,27 +686,40 @@
       $("settings-name").value = snapshot.local.name;
       toast("Laptop name saved.");
     } catch (problem) {
-      error.textContent = errorText(problem);
+      setText(error, errorText(problem));
       error.hidden = false;
     }
   }
 
   async function changeFolder() {
+    const error = $("folder-error");
+    error.hidden = true;
     try {
       const path = await tauri.dialog.open({ title: "Choose where received files are saved", directory: true });
       if (path) await call("set_download_dir", { path });
-    } catch (error) {
-      toast(errorText(error), "error");
+    } catch (problem) {
+      setText(error, errorText(problem));
+      error.hidden = false;
+      // An offer has this button too, and the dialog would cover a message.
+      if (!$("settings").open) toast(errorText(problem), "error");
+    }
+  }
+
+  /** Settings cover the messages at the bottom, so an error goes next to the control. */
+  async function updateSetting(change) {
+    const error = $("updates-error");
+    error.hidden = true;
+    try {
+      await change();
+    } catch (problem) {
+      setText(error, errorText(problem));
+      error.hidden = false;
     }
   }
 
   async function checkUpdate() {
     postponed = null;
-    try {
-      await invoke("check_update");
-    } catch (error) {
-      toast(errorText(error), "error");
-    }
+    await updateSetting(() => invoke("check_update"));
   }
 
   async function installUpdate() {
@@ -635,9 +748,9 @@
     const peers = shown ? shown.peers : [];
     const peer = peers.find((item) => item.id === target);
     $("drop").hidden = !active;
-    $("drop-title").textContent = peer
+    setText($("drop-title"), peer
       ? `Drop to send to ${peer.name}`
-      : peers.length ? "Drop onto a laptop on the left" : "No laptop nearby to send to";
+      : peers.length ? "Drop onto a laptop on the left" : "No laptop nearby to send to");
     queueRender();
   }
 
@@ -650,7 +763,11 @@
         const peerId = dropTarget(payload.position);
         showDrag(false);
         if (peerId && payload.paths.length) attempt("send_files", { peerId, paths: payload.paths });
-        else if (!peerId) toast("Drop files onto a laptop on the left to choose who gets them.");
+        else if (!peerId) {
+          toast(shown && shown.peers.length
+            ? "Drop files onto a laptop on the left to choose who gets them."
+            : "There is no device nearby to send to. Open BeamDrop on the other device first.");
+        }
       } else {
         showDrag(false);
       }
@@ -675,8 +792,17 @@
   };
 
   function wire() {
+    document.addEventListener("focusin", (event) => {
+      focused = event.target;
+      focusRing = focused.matches(":focus-visible");
+    });
+    // Whoever leaves a button with the mouse or Tab doesn't want to be brought back.
+    document.addEventListener("pointerdown", () => { focused = null; });
+    document.addEventListener("keydown", (event) => { if (event.key === "Tab") focused = null; });
+    document.addEventListener("pointerdown", judgePress);
     document.addEventListener("click", (event) => {
       const button = event.target.closest("[data-action]");
+      if (event.detail && tooSoon) return; // a click by keyboard has no detail
       if (button && !button.disabled) ACTIONS[button.dataset.action](button.closest("[data-id]").dataset.id);
     });
     document.addEventListener("contextmenu", (event) => {
@@ -691,6 +817,7 @@
     $("settings").addEventListener("mousedown", (event) => {
       if (event.target === $("settings")) $("settings").close();
     });
+    $("settings").addEventListener("close", () => unsettle(cardButtons()));
     $("save-name-btn").addEventListener("click", saveName);
     $("settings-name").addEventListener("keydown", (event) => { if (event.key === "Enter") saveName(); });
     $("change-folder-btn").addEventListener("click", changeFolder);
@@ -698,10 +825,12 @@
     $("update-install-btn").addEventListener("click", installUpdate);
     $("update-later-btn").addEventListener("click", () => { postponed = update.version; queueRender(); });
     $("settings-auto-update").addEventListener("change", async (event) => {
-      await attempt("set_check_updates", { enabled: event.target.checked });
+      await updateSetting(() => call("set_check_updates", { enabled: event.target.checked }));
       queueRender();
     });
     $("clear-finished-btn").addEventListener("click", () => attempt("clear_finished"));
+    // Finished rows get their date once the day is over, even if nothing else happens.
+    setInterval(queueRender, 60 * 1000);
   }
 
   /** Part the splash once the app behind it is ready, but never mid-entrance. */

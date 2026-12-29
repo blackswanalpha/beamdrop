@@ -5,7 +5,7 @@ license = "MIT"
 description = "Encrypted, peer-to-peer file transfer over your local Wi-Fi."
 authors = ["BeamDrop"]
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.97"
 
 [lib]
 name = "beamdrop_lib"
@@ -37,6 +37,9 @@ if-addrs = "0.16"
 directories = "6"
 hostname = "0.4"
 thiserror = "2"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2"
 
 [target."cfg(windows)".dependencies]
 tauri-winrt-notification = "0.7"

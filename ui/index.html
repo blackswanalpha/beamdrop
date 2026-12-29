@@ -5,11 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light" />
     <title>BeamDrop</title>
+    <link rel="preload" href="fonts/IBMPlexSans-Regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="fonts/IBMPlexSans-SemiBold.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
       <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></symbol>
+      <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="16" cy="9" r="1.2"/><path d="m3 17 5.5-5.5 4 4 2.5-2.5 6 5"/></symbol>
       <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.6a2 2 0 0 1 1.5.7l1 1.3h6.9A2.5 2.5 0 0 1 21 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5Z"/></symbol>
       <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></symbol>
       <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
@@ -54,7 +57,7 @@
         <section class="nearby" aria-labelledby="nearby-heading">
           <h2 id="nearby-heading">Nearby laptops</h2>
           <ul class="peers" id="peers"></ul>
-          <p class="searching" id="searching"><i aria-hidden="true"></i>Searching your Wi-Fi. Open BeamDrop on the other laptop.</p>
+          <p class="searching" id="searching"><i aria-hidden="true"></i><span>Searching your Wi-Fi. Open BeamDrop on the other laptop.</span></p>
         </section>
 
         <form class="manual" id="manual-form" autocomplete="off">
@@ -77,14 +80,21 @@
         </section>
 
         <section class="idle" id="idle">
-          <svg class="scene" viewBox="0 0 640 230" role="img" aria-label="Documents moving from one laptop to another">
-            <path class="ground" d="M0 196h640v34H0z"/>
-            <g class="lap"><path class="shell-a" d="M50 60a12 12 0 0 1 12-12h146a12 12 0 0 1 12 12v112H50z"/><path class="screen" d="M62 60h146v100H62z"/><path class="base" d="M26 172h218l-12 20a8 8 0 0 1-7 4H45a8 8 0 0 1-7-4z"/><path class="glyph" d="M135 134V90m-18 18 18-18 18 18"/></g>
-            <g class="lap"><path class="shell-a" d="M420 60a12 12 0 0 1 12-12h146a12 12 0 0 1 12 12v112H420z"/><path class="screen" d="M432 60h146v100H432z"/><path class="base" d="M396 172h218l-12 20a8 8 0 0 1-7 4H415a8 8 0 0 1-7-4z"/><path class="glyph" d="M505 90v44m-18-18 18 18 18-18"/></g>
-            <path class="path" d="M222 62C270 8 370 8 418 62"/>
-            <g class="doc d1"><path d="M0 0h26l10 10v36H0z"/><path class="fold" d="M26 0v10h10z"/><path class="ink" d="M7 18h22M7 26h22M7 34h14"/></g>
-            <g class="doc d2"><path d="M0 0h26l10 10v36H0z"/><path class="fold" d="M26 0v10h10z"/><path class="ink" d="M7 18h22M7 26h22M7 34h14"/></g>
-            <g class="doc d3"><path d="M0 0h26l10 10v36H0z"/><path class="fold" d="M26 0v10h10z"/><path class="ink" d="M7 18h22M7 26h22M7 34h14"/></g>
+          <svg class="scene" viewBox="0 -20 640 256" role="img" aria-label="Files moving between laptops and phones">
+            <defs>
+              <symbol id="s-laptop" viewBox="0 0 200 130" overflow="visible"><rect class="case" x="12" width="176" height="118" rx="10"/><rect class="screen" x="18" y="6" width="164" height="103" rx="5"/><path class="base" d="M0 116h200v4a10 10 0 0 1-10 10H10a10 10 0 0 1-10-10Z"/><path class="lip" d="M82 116h36a5 5 0 0 1-5 5H87a5 5 0 0 1-5-5Z"/></symbol>
+              <symbol id="s-phone" viewBox="0 0 62 124" overflow="visible"><rect class="gap" x="-4" y="-4" width="70" height="132" rx="17"/><rect class="case" width="62" height="124" rx="13"/><rect class="sky" x="4" y="4" width="54" height="116" rx="9"/><circle class="sun" cx="41" cy="33" r="7"/><path class="far" d="M4 70l17-20 15 17 8-8 14 15v26H4Z"/><path class="near" d="M4 88l20-17 34 24v16a9 9 0 0 1-9 9H13a9 9 0 0 1-9-9Z"/><rect class="case" x="23" y="8" width="16" height="4" rx="2"/></symbol>
+              <symbol id="s-tile" viewBox="0 0 40 34" width="40" height="34"><rect class="tile" width="40" height="34" rx="6"/></symbol>
+            </defs>
+            <path class="ground" d="M1 235h638"/>
+            <g transform="translate(0 104)"><use href="#s-laptop" width="200" height="130"/><use href="#s-tile" x="32" y="19"/><use class="mark" href="#i-file" x="43" y="27" width="18" height="18"/><use href="#s-tile" x="80" y="19"/><use class="mark" href="#i-photo" x="91" y="27" width="18" height="18"/><use href="#s-tile" x="32" y="61"/><use class="mark" href="#i-folder" x="43" y="69" width="18" height="18"/><use href="#s-tile" x="80" y="61"/><use class="mark" href="#i-file" x="91" y="69" width="18" height="18"/><use href="#s-tile" x="128" y="61"/><use class="mark" href="#i-photo" x="139" y="69" width="18" height="18"/><rect class="slot" x="128" y="19" width="40" height="34" rx="6"/></g>
+            <g transform="translate(440 104)"><use href="#s-laptop" width="200" height="130"/><use href="#s-tile" x="32" y="19"/><use class="mark" href="#i-photo" x="43" y="27" width="18" height="18"/><use href="#s-tile" x="80" y="19"/><use class="mark" href="#i-folder" x="91" y="27" width="18" height="18"/><rect class="slot" x="128" y="19" width="40" height="34" rx="6"/><rect class="slot" x="32" y="61" width="40" height="34" rx="6"/><rect class="slot" x="80" y="61" width="40" height="34" rx="6"/><rect class="slot" x="128" y="61" width="40" height="34" rx="6"/></g>
+            <g transform="translate(180 110)"><use href="#s-phone" width="62" height="124"/><circle class="badge" cx="31" cy="98" r="13"/><use class="sign" href="#i-up" x="22" y="89" width="18" height="18"/></g>
+            <g transform="translate(398 110)"><use href="#s-phone" width="62" height="124"/><circle class="badge" cx="31" cy="98" r="13"/><use class="sign" href="#i-down" x="22" y="89" width="18" height="18"/></g>
+            <path class="arc" d="M100 90Q320 -86 540 90"/><path class="tip" d="M538.0 78.1 540 90 528.0 90.6"/>
+            <g class="file" transform="translate(231 -13)"><rect width="46" height="46" rx="8"/><use href="#i-photo" x="11" y="11" width="24" height="24"/></g>
+            <g class="file" transform="translate(297 -21)"><rect width="46" height="46" rx="8"/><use href="#i-file" x="11" y="11" width="24" height="24"/></g>
+            <g class="file" transform="translate(363 -13)"><rect width="46" height="46" rx="8"/><use href="#i-folder" x="11" y="11" width="24" height="24"/></g>
           </svg>
           <h2 id="idle-title">Open BeamDrop on the other laptop</h2>
           <p id="idle-text">Connect both laptops to the same Wi-Fi. The other one appears on the left, ready to receive files.</p>
@@ -202,6 +212,7 @@
             <output class="path" id="settings-download-dir"></output>
             <button class="btn" id="change-folder-btn" type="button">Change folder</button>
           </div>
+          <p class="field-error" id="folder-error" role="alert" hidden></p>
           <p class="hint">Each laptop you receive from gets its own folder here. Nothing is overwritten: a name that is already taken gets a number, like “photo (2).jpg”.</p>
         </section>
         <section>
@@ -210,6 +221,7 @@
             <output class="path" id="settings-update"></output>
             <button class="btn" id="check-update-btn" type="button">Check now</button>
           </div>
+          <p class="field-error" id="updates-error" role="alert" hidden></p>
           <label class="check"><input id="settings-auto-update" type="checkbox" /> Check for new versions automatically</label>
           <p class="hint">Asks GitHub for the latest version number. Your files and laptop name are never sent.</p>
         </section>

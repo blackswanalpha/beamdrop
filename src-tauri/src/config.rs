@@ -1,6 +1,6 @@
 //! Persistent user settings (laptop name, download folder, update checks).
 
-use crate::protocol::normalize_device_name;
+use crate::protocol::{clean_name, normalize_device_name};
 use directories::{BaseDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -38,7 +38,8 @@ impl Settings {
         };
         settings.device_name = normalize_device_name(&settings.device_name)
             .unwrap_or_else(|_| default_device_name());
-        if settings.download_dir.as_os_str().is_empty() {
+        // A relative folder would depend on where BeamDrop was started from.
+        if !settings.download_dir.is_absolute() {
             settings.download_dir = default_download_dir();
         }
         settings
@@ -51,7 +52,12 @@ impl Settings {
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Could not encode settings: {e}"))?;
-        fs::write(path, json).map_err(|e| format!("Could not save settings: {e}"))
+        // Replace the file in one step: a crash or a full disk halfway through
+        // must not cost the settings that were already there.
+        let new = path.with_extension("json.new");
+        fs::write(&new, json)
+            .and_then(|()| fs::rename(&new, path))
+            .map_err(|e| format!("Could not save settings: {e}"))
     }
 }
 
@@ -59,8 +65,10 @@ pub fn default_device_name() -> String {
     let raw = hostname::get()
         .ok()
         .and_then(|name| name.into_string().ok())
-        .unwrap_or_else(|| "My Laptop".to_string());
-    normalize_device_name(&raw).unwrap_or_else(|_| "My Laptop".to_string())
+        .unwrap_or_else(|| "My Device".to_string());
+    // Many host names contain the full model name and are too long.
+    let short: String = clean_name(&raw).chars().take(32).collect();
+    normalize_device_name(&short).unwrap_or_else(|_| "My Device".to_string())
 }
 
 pub fn default_download_dir() -> PathBuf {
